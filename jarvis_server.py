@@ -1,32 +1,56 @@
+#-------------SECTION 1 : Imports & Configuratiuons-----#
 import io
 import os
+import re
 import json
+import shutil
 import socket
 import base64
 import asyncio
+import platform
 import tempfile
+import threading
+import subprocess
+import webbrowser
+from datetime import datetime
 from pathlib import Path
 
 import httpx
-import numpy as np
+import psutil
+import pyautogui
 import soundfile as sf
 import ollama
+import uvicorn
 from bs4 import BeautifulSoup
 from ddgs import DDGS
 from faster_whisper import WhisperModel
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI , WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
-from fastapi.staticfiles import StaticFiles
 
-# ---------------- CONFIGURATION ----------------
-MODEL_NAME = "llama3.2:3b"   # Or "llama3.2:3b"
-WHISPER_SIZE = "base.en"    # "tiny.en", "base.en", "small.en"
-KOKORO_VOICE = "hf_alpha"  # seductive Indian female voice
-# -----------------------------------------------
+try:
+    import pygetwindow as gw
+except Exception:
+    gw = None
 
-app = FastAPI()
-Path("static").mkdir(exist_ok=True)
-app.mount("/static", StaticFiles(directory="static"), name="static")
+# ==============CONFIGURATION =================================================#
+MODEL_NAME = "llama3.2:3b"   # Or "qwen2.5:7b"
+WHISPER_SIZE = "base.en"     # "tiny.en", "base.en", "small.en"
+KOKORO_VOICE = "hf_alpha"    # seductive Indian female voice
+ALLOW_SHELL_COMMANDS = True  # Enables shell command execution via J.A.R.V.I.S.
+HOST = "127.0.0.1"
+PORT = 8000
+#===============================================================================#
+
+
+# -----------------SECTION 2: Server & Engine Setup------------------#
+
+pyautogui.FAILSAFE = True # Move mouse to top-left corner to abort pyautogui actions
+pyautogui.PAUSE = 0.05
+
+CURRENT_OS = platform.system()
+app = FastAPI(title="J.A.R.V.I.S. v2.0")
+tts_lock = threading.Lock()
+ws_lock = asyncio.Lock()
 
 print("[INIT] Loading offline Whisper STT model...")
 stt_model = WhisperModel(WHISPER_SIZE, device="auto", compute_type="int8")
@@ -40,6 +64,10 @@ else:
     print("[INIT] Kokoro weights not found; using pyttsx3 offline fallback.")
     import pyttsx3
 
+#-------------SECTION 3: Embedded 3D Hologram-------------------#
+    #Hologram UI Frontend code is in "index.html" named file
+
+#-------------Section 4: Core Utilities & Safety---------------#
 
 def check_internet(host="1.1.1.1", port=53, timeout=1.5) -> bool:
     try:
@@ -51,27 +79,303 @@ def check_internet(host="1.1.1.1", port=53, timeout=1.5) -> bool:
         return False
 
 
-# ---------------- INTERNET TOOLS ----------------
+async def safe_send(ws: WebSocket, data: dict):
+    async with ws_lock:
+        await ws.send_json(data)
+
+
+DANGEROUS_CMD_PATTERNS = [
+    r"rm\s+-rf\s+/",
+    r"mkfs",
+    r"format\s+[a-z]:",
+    r"del\s+/[sqf]+",
+    r"rmdir\s+/s\s+/q",
+    r"shutdown\s+/[sr]",
+    r"reg\s+delete\s+HKLM",
+]
+
+
+def is_safe_command(cmd: str) -> bool:
+    lower = cmd.lower().strip()
+    return not any(re.search(pat, lower) for pat in DANGEROUS_CMD_PATTERNS)
+
+def resolve_user_path(raw_path: str) -> Path:
+    expanded = os.path.expandvars(os.path.expanduser(raw_path.strip()))
+    p = Path(expanded)
+    if not p.is_absolute():
+        p = Path.home() / "Desktop" / p
+    resolved = p.resolve()
+    posix = resolved.as_posix().lower()
+    for blocked in ["c:/windows", "/system", "/usr", "/bin", "/etc", "/boot"]:
+        if posix.startswith(blocked):
+            raise PermissionError(f"Access restricted to OS directory: {resolved}")
+    return resolved
+
+#---------------SECTION 5: Local Apps & OS Automation-------------------#
+
+APP_ALIASES = {
+    "vscode": ["code", "visual studio code"],
+    "vs code": ["code", "visual studio code"],
+    "chrome": ["chrome", "google chrome"],
+    "edge": ["msedge", "microsoft edge"],
+    "notepad": ["notepad"],
+    "calculator": ["calc", "calculator"],
+    "explorer": ["explorer", "file explorer"],
+    "terminal": ["wt", "powershell", "cmd", "gnome-terminal", "terminal"],
+    "powershell": ["powershell", "pwsh"],
+    "cmd": ["cmd"],
+    "word": ["winword", "microsoft word"],
+    "excel": ["excel", "microsoft excel"],
+    "powerpoint": ["powerpnt", "microsoft powerpoint"],
+    "spotify": ["spotify"],
+    "discord": ["discord"],
+    "vlc": ["vlc"],
+    "whatsapp": ["whatsapp:", "whatsapp"],
+}
+
+
+def _find_windows_shortcut(query: str) -> str | None:
+    search_dirs = [
+        Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "Start Menu" / "Programs",
+        Path.home() / "Desktop",
+    ]
+    q = query.lower()
+    best = None
+    for base in search_dirs:
+        if not base.exists():
+            continue
+        for item in base.rglob("*.lnk"):
+            stem = item.stem.lower()
+            if stem == q:
+                return str(item)
+            if q in stem and best is None:
+                best = str(item)
+    return best
+
+
+def open_application(app_name: str) -> str:
+    query = app_name.strip().lower()
+    candidates = APP_ALIASES.get(query, [query])
+    try:
+        if CURRENT_OS == "Windows":
+            for cand in candidates:
+                exe = shutil.which(cand)
+                if exe:
+                    subprocess.Popen([exe], shell=False)
+                    return f"Launched {app_name} ({exe})."
+                shortcut = _find_windows_shortcut(cand)
+                if shortcut:
+                    os.startfile(shortcut)
+                    return f"Launched {app_name} via Start Menu shortcut."
+            subprocess.Popen(f'start "" "{candidates[0]}"', shell=True)
+            return f"Attempted to launch {app_name}."
+        elif CURRENT_OS == "Darwin":
+            for cand in candidates:
+                res = subprocess.run(["open", "-a", cand], capture_output=True, text=True)
+                if res.returncode == 0:
+                    return f"Launched {app_name}."
+            return f"Could not find macOS app '{app_name}'."
+        else:
+            for cand in candidates:
+                exe = shutil.which(cand)
+                if exe:
+                    subprocess.Popen([exe], start_new_session=True)
+                    return f"Launched {app_name}."
+            return f"Could not find Linux app '{app_name}'."
+    except Exception as e:
+        return f"Failed to launch {app_name}: {e}"
+
+
+def close_application(app_name: str) -> str:
+    q = app_name.strip().lower().replace(".exe", "")
+    candidates = [c.lower() for c in APP_ALIASES.get(q, [q])] + [q]
+    closed = 0
+    for proc in psutil.process_iter(["pid", "name"]):
+        try:
+            pname = (proc.info["name"] or "").lower().replace(".exe", "")
+            if any(c in pname for c in candidates):
+                proc.terminate()
+                closed += 1
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return f"Terminated {closed} process(es) matching '{app_name}'." if closed else f"No active process matched '{app_name}'."
+
+
+def list_running_apps() -> str:
+    lines = []
+    if gw is not None:
+        try:
+            titles = [t.strip() for t in gw.getAllTitles() if t and t.strip()]
+            if titles:
+                lines.append("Open Windows:\n- " + "\n- ".join(titles[:20]))
+        except Exception:
+            pass
+    procs = []
+    for p in psutil.process_iter(["name", "memory_info"]):
+        try:
+            mem = p.info["memory_info"].rss / (1024 * 1024)
+            if mem > 40:
+                procs.append((mem, p.info["name"]))
+        except Exception:
+            continue
+    procs.sort(reverse=True)
+    if procs:
+        lines.append("Top Processes:\n- " + "\n- ".join(f"{n} ({m:.0f} MB)" for m, n in procs[:15]))
+    return "\n\n".join(lines) if lines else "Could not inspect active applications."
+
+
+def operate_app(action: str, window_title: str = "", text: str = "", keys: list | None = None) -> str:
+    try:
+        if window_title:
+            if gw is None:
+                return "Window focusing requires pygetwindow."
+            matches = [w for w in gw.getWindowsWithTitle(window_title) if w.title.strip()]
+            if not matches:
+                return f"No open window matched '{window_title}'."
+            win = matches[0]
+            if win.isMinimized:
+                win.restore()
+            win.activate()
+            pyautogui.sleep(0.25)
+            if action == "focus_window":
+                return f"Focused window: {win.title}"
+
+        if action == "type_text":
+            if not text:
+                return "No text provided to type."
+            pyautogui.write(text, interval=0.015)
+            return f"Typed {len(text)} characters."
+        elif action == "hotkey":
+            if not keys:
+                return "No keys specified."
+            clean = [str(k).lower().strip() for k in keys]
+            pyautogui.hotkey(*clean)
+            return f"Pressed hotkey: {' + '.join(clean)}"
+        elif action == "press_key":
+            key = str(keys[0] if keys else text).lower().strip()
+            pyautogui.press(key)
+            return f"Pressed key: {key}"
+        elif action == "media_control":
+            cmd = (text or (keys[0] if keys else "")).lower().strip()
+            mapping = {
+                "play": "playpause", "pause": "playpause", "playpause": "playpause",
+                "next": "nexttrack", "prev": "prevtrack", "previous": "prevtrack",
+                "mute": "volumemute", "volume_up": "volumeup", "volume_down": "volumedown",
+            }
+            mapped = mapping.get(cmd, cmd)
+            pyautogui.press(mapped)
+            return f"Executed media command: {mapped}"
+        elif action == "screenshot":
+            out = Path.home() / "Desktop" / f"jarvis_screenshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+            pyautogui.screenshot(str(out))
+            return f"Screenshot saved to {out}"
+        return f"Unknown UI action '{action}'."
+    except Exception as e:
+        return f"UI operation failed: {e}"
+
+
+def manage_files(action: str, path: str, content: str = "") -> str:
+    try:
+        target = resolve_user_path(path)
+        if action == "create_dir":
+            target.mkdir(parents=True, exist_ok=True)
+            return f"Directory ready: {target}"
+        elif action == "write_file":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+            return f"Wrote {len(content)} characters to {target}"
+        elif action == "read_file":
+            return target.read_text(encoding="utf-8")[:6000] if target.exists() else f"Not found: {target}"
+        elif action == "list_dir":
+            if not target.exists():
+                return f"Directory not found: {target}"
+            items = [f"{'[DIR]' if p.is_dir() else '[FILE]'} {p.name}" for p in sorted(target.iterdir())[:50]]
+            return "\n".join(items) if items else "Directory is empty."
+        return f"Unsupported file action: {action}"
+    except Exception as e:
+        return f"File error: {e}"
+
+
+def run_work_command(command: str, working_dir: str = "", background: bool = False) -> str:
+    if not ALLOW_SHELL_COMMANDS:
+        return "Shell commands are disabled."
+    if not is_safe_command(command):
+        return "Blocked: Command matched a destructive pattern."
+    try:
+        cwd = str(resolve_user_path(working_dir)) if working_dir else str(Path.home())
+        if background:
+            subprocess.Popen(command, shell=True, cwd=cwd, start_new_session=True)
+            return f"Started background task in {cwd}: {command}"
+        res = subprocess.run(command, shell=True, cwd=cwd, capture_output=True, text=True, timeout=30)
+        out = (res.stdout + "\n" + res.stderr).strip()
+        return f"Exit code {res.returncode}:\n{out[:4000]}" if out else f"Completed (exit code {res.returncode})."
+    except subprocess.TimeoutExpired:
+        return "Timed out after 30s. Re-run with background=True for servers or GUI apps."
+    except Exception as e:
+        return f"Command error: {e}"
+
+
+def open_in_browser(url: str) -> str:
+    try:
+        if not url.startswith(("http://", "https://", "file://")):
+            url = "https://" + url
+        webbrowser.open(url)
+        return f"Opened {url} in default browser."
+    except Exception as e:
+        return f"Browser error: {e}"
+
+def send_whatsapp_message(recipient: str, message: str) -> str:
+    """Open WhatsApp Desktop, search a synced contact by name, and send a message."""
+    import time
+
+    open_application("whatsapp")
+    time.sleep(2.5)
+    pyautogui.hotkey("ctrl", "f")
+    time.sleep(0.4)
+    pyautogui.write(recipient, interval=0.03)
+    time.sleep(1.0)
+    pyautogui.press("enter")
+    time.sleep(0.5)
+    pyautogui.write(message, interval=0.03)
+    pyautogui.press("enter")
+    return f"Sent WhatsApp message to {recipient}."
+
+def get_system_telemetry() -> str:
+    cpu = psutil.cpu_percent(interval=0.3)
+    ram = psutil.virtual_memory()
+    disk = psutil.disk_usage(str(Path.home().anchor or "/"))
+    batt = psutil.sensors_battery()
+    batt_str = f"{batt.percent:.0f}% ({'Charging' if batt.power_plugged else 'Battery'})" if batt else "AC / Desktop"
+    active_win = "Unknown"
+    if gw is not None:
+        try:
+            w = gw.getActiveWindow()
+            if w and w.title:
+                active_win = w.title
+        except Exception:
+            pass
+    return (
+        f"OS: {CURRENT_OS} | CPU: {cpu:.1f}% | RAM: {ram.percent:.1f}% ({ram.used // (1024**3)}/{ram.total // (1024**3)} GB) | "
+        f"Disk Free: {disk.free // (1024**3)} GB | Battery: {batt_str} | Active Window: {active_win}"
+    )
+
+# ----------------SECTION 6: INTERNET TOOLS ----------------
+
 def search_internet(query: str, max_results: int = 5) -> str:
-    """Search the internet using DuckDuckGo/metasearch and return snippets + URLs."""
     try:
         results = DDGS().text(query, max_results=max_results)
         if not results:
             return "No search results found."
-        formatted = []
-        for i, r in enumerate(results, 1):
-            formatted.append(
-                f"{i}. {r.get('title', 'No Title')}\n"
-                f"   URL: {r.get('href', '')}\n"
-                f"   Summary: {r.get('body', '')}"
-            )
-        return "\n\n".join(formatted)
+        return "\n\n".join(
+            f"{i}. {r.get('title', 'No Title')}\n   URL: {r.get('href', '')}\n   Summary: {r.get('body', '')}"
+            for i, r in enumerate(results, 1)
+        )
     except Exception as e:
         return f"Search error: {e}"
 
 
 def surf_webpage(url: str) -> str:
-    """Visit a URL, strip clutter, and read the webpage content."""
     try:
         headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
         with httpx.Client(follow_redirects=True, timeout=10.0, headers=headers) as client:
@@ -82,61 +386,52 @@ def surf_webpage(url: str) -> str:
             tag.decompose()
         text = " ".join(soup.get_text(separator=" ").split())
         return text[:6000] if text else "Page contained no readable text."
-    
     except Exception as e:
         return f"Could not surf {url}: {e}"
 
+#======================TOOL SCHEMAS=======================#
 
-TOOLS_SCHEMA = [
-    {
-        "type": "function",
-        "function": {
-            "name": "search_internet",
-            "description": "Search the internet for current events, facts, news, prices, or URLs.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Search query"}
-                },
-                "required": ["query"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "surf_webpage",
-            "description": "Open and read the full text of a specific webpage URL found from search.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "url": {"type": "string", "description": "Full https:// URL to visit"}
-                },
-                "required": ["url"],
-            },
-        },
-    },
+LOCAL_TOOLS_SCHEMA = [
+    {"type": "function", "function": {"name": "open_application", "description": "Launch any installed desktop app.", "parameters": {"type": "object", "properties": {"app_name": {"type": "string"}}, "required": ["app_name"]}}},
+    {"type": "function", "function": {"name": "close_application", "description": "Close a running desktop app by name.", "parameters": {"type": "object", "properties": {"app_name": {"type": "string"}}, "required": ["app_name"]}}},
+    {"type": "function", "function": {"name": "list_running_apps", "description": "List currently open windows and active processes.", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "operate_app", "description": "Focus a window, type text, press hotkeys, press a key, control media/volume, or take a screenshot.", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["focus_window", "type_text", "hotkey", "press_key", "media_control", "screenshot"]}, "window_title": {"type": "string"}, "text": {"type": "string"}, "keys": {"type": "array", "items": {"type": "string"}}}, "required": ["action"]}}},
+    {"type": "function", "function": {"name": "manage_files", "description": "Create folders, write files/code, read files, or list directories. Relative paths default to Desktop.", "parameters": {"type": "object", "properties": {"action": {"type": "string", "enum": ["create_dir", "write_file", "read_file", "list_dir"]}, "path": {"type": "string"}, "content": {"type": "string"}}, "required": ["action", "path"]}}},
+    {"type": "function", "function": {"name": "run_work_command", "description": "Run a terminal command to initiate work (python scripts, git, 'code .', dev servers).", "parameters": {"type": "object", "properties": {"command": {"type": "string"}, "working_dir": {"type": "string"}, "background": {"type": "boolean"}}, "required": ["command"]}}},
+    {"type": "function", "function": {"name": "open_in_browser", "description": "Open a URL or localhost page in the user's real browser.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
+    {"type": "function", "function": {"name": "get_system_telemetry", "description": "Get CPU, RAM, disk, battery, and active window diagnostics.", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "set_timer_or_reminder", "description": "Set a voice reminder countdown in seconds.", "parameters": {"type": "object", "properties": {"seconds": {"type": "integer"}, "message": {"type": "string"}}, "required": ["seconds", "message"]}}},
+    {"type": "function", "function": {"name": "send_whatsapp_message", "description": "Send a WhatsApp message to a contact by name.", "parameters": {"type": "object", "properties": {"recipient": {"type": "string"}, "message": {"type": "string"}}, "required": ["recipient", "message"]}}},
 ]
 
+ONLINE_TOOLS_SCHEMA = [
+    {"type": "function", "function": {"name": "search_internet", "description": "Search the internet for live info and URLs.", "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]}}},
+    {"type": "function", "function": {"name": "surf_webpage", "description": "Read the full text content of a webpage URL.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
+]
+
+#-------------------SECTION 7: Speech Synthesis-------------------------------#
 
 def synthesize_speech_b64(text: str) -> str:
-    """Generate offline speech audio and return base64-encoded WAV."""
-    clean_text = text.replace("*", "").replace("#", "").strip()
-    if not clean_text:
+    clean = text.replace("*", "").replace("#", "").strip()
+    if not clean:
         return ""
-
     if kokoro_tts:
-        samples, sample_rate = kokoro_tts.create(clean_text, voice=KOKORO_VOICE, speed=1.05)
+        samples, sr = kokoro_tts.create(clean, voice=KOKORO_VOICE, speed=1.05)
         buf = io.BytesIO()
-        sf.write(buf, samples, sample_rate, format="WAV")
+        sf.write(buf, samples, sr, format="WAV")
         return base64.b64encode(buf.getvalue()).decode("utf-8")
-    else:
-        # Offline fallback via pyttsx3
+    with tts_lock:
+        if CURRENT_OS == "Windows":
+            try:
+                import pythoncom
+                pythoncom.CoInitialize()
+            except Exception:
+                pass
         engine = pyttsx3.init()
         engine.setProperty("rate", 175)
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
             tmp_path = tmp.name
-        engine.save_to_file(clean_text, tmp_path)
+        engine.save_to_file(clean, tmp_path)
         engine.runAndWait()
         data = Path(tmp_path).read_bytes()
         os.remove(tmp_path)
@@ -144,60 +439,87 @@ def synthesize_speech_b64(text: str) -> str:
 
 
 def transcribe_audio_bytes(audio_bytes: bytes) -> str:
-    """Offline Speech-to-Text via faster-whisper."""
     segments, _ = stt_model.transcribe(io.BytesIO(audio_bytes), beam_size=5)
     return " ".join(seg.text.strip() for seg in segments).strip()
 
 
+async def schedule_reminder(ws: WebSocket, seconds: int, message: str):
+    await asyncio.sleep(max(1, seconds))
+    alert = f"Excuse me, Sir. Your scheduled reminder: {message}"
+    audio_b64 = await asyncio.to_thread(synthesize_speech_b64, alert)
+    try:
+        await safe_send(ws, {"type": "response", "text": alert, "audio": audio_b64})
+    except Exception:
+        pass
+
+
+async def execute_tool(fn_name: str, args: dict, ws: WebSocket) -> str:
+    if fn_name == "open_application":
+        await safe_send(ws, {"type": "status", "state": "thinking", "detail": f"Launching {args.get('app_name', '')}..."})
+        return await asyncio.to_thread(open_application, args.get("app_name", ""))
+    elif fn_name == "close_application":
+        await safe_send(ws, {"type": "status", "state": "thinking", "detail": f"Closing {args.get('app_name', '')}..."})
+        return await asyncio.to_thread(close_application, args.get("app_name", ""))
+    elif fn_name == "list_running_apps":
+        await safe_send(ws, {"type": "status", "state": "thinking", "detail": "Inspecting active apps..."})
+        return await asyncio.to_thread(list_running_apps)
+    elif fn_name == "operate_app":
+        await safe_send(ws, {"type": "status", "state": "thinking", "detail": f"Operating UI: {args.get('action', '')}..."})
+        return await asyncio.to_thread(operate_app, args.get("action", ""), args.get("window_title", ""), args.get("text", ""), args.get("keys"))
+    elif fn_name == "manage_files":
+        await safe_send(ws, {"type": "status", "state": "thinking", "detail": f"File task: {args.get('action', '')}..."})
+        return await asyncio.to_thread(manage_files, args.get("action", ""), args.get("path", ""), args.get("content", ""))
+    elif fn_name == "run_work_command":
+        await safe_send(ws, {"type": "status", "state": "thinking", "detail": f"Executing: {args.get('command', '')[:30]}..."})
+        return await asyncio.to_thread(run_work_command, args.get("command", ""), args.get("working_dir", ""), bool(args.get("background", False)))
+    elif fn_name == "open_in_browser":
+        await safe_send(ws, {"type": "status", "state": "surfing", "detail": f"Opening browser: {args.get('url', '')}"})
+        return await asyncio.to_thread(open_in_browser, args.get("url", ""))
+    elif fn_name == "get_system_telemetry":
+        await safe_send(ws, {"type": "status", "state": "thinking", "detail": "Running diagnostics..."})
+        return await asyncio.to_thread(get_system_telemetry)
+    elif fn_name == "set_timer_or_reminder":
+        secs = int(args.get("seconds", 10))
+        msg_txt = args.get("message", "Timer complete")
+        asyncio.create_task(schedule_reminder(ws, secs, msg_txt))
+        return f"Timer set for {secs}s: '{msg_txt}'."
+    elif fn_name == "search_internet":
+        await safe_send(ws, {"type": "status", "state": "surfing", "detail": f"Searching web: {args.get('query', '')}"})
+        return await asyncio.to_thread(search_internet, args.get("query", ""))
+    elif fn_name == "surf_webpage":
+        await safe_send(ws, {"type": "status", "state": "surfing", "detail": f"Surfing: {args.get('url', '')}"})
+        return await asyncio.to_thread(surf_webpage, args.get("url", ""))
+    elif fn_name == "send_whatsapp_message":
+        await safe_send(ws, {"type": "status", "state": "thinking", "detail": f"Sending WhatsApp message to {args.get('recipient', '')}..."})
+        return await asyncio.to_thread(send_whatsapp_message, args.get("recipient", ""), args.get("message", ""))
+
 async def run_jarvis_agent(messages: list, ws: WebSocket) -> str:
     online = check_internet()
-    await ws.send_json({"type": "network", "online": online})
-
+    await safe_send(ws, {"type": "network", "online": online})
     system_prompt = (
-        "You are J.A.R.V.I.S. (Just A Rather Very Intelligent System), Tony Stark's AI assistant. "
-        "Speak with calm British wit, precision, and conciseness. Address the user as 'Sir' or 'Ma'am' naturally, "
-        "not excessively. Keep spoken responses clear and conversational unless detail is requested. "
-        + (
-            "Internet access is ONLINE. Use search_internet and surf_webpage whenever current data or web verification is needed."
-            if online
-            else "Internet access is currently OFFLINE. Rely strictly on your local offline knowledge and inform the user if live web data is unavailable."
-        )
+        f"You are J.A.R.V.I.S., Tony Stark's AI assistant running locally on {CURRENT_OS}. "
+        "Speak with calm British wit and precision. You can open/close local apps, focus windows, type text, press hotkeys, "
+        "control media, create files/projects, run terminal tasks, inspect telemetry, and set reminders. "
+        "Chain tools sequentially for multi-step commands. "
+        "Use send_whatsapp_message when asked to message or text someone on WhatsApp. "
+        + ("Internet is ONLINE: use search_internet, surf_webpage, and open_in_browser when helpful." if online else "Internet is OFFLINE: local app control and offline knowledge remain active.")
     )
-
     full_messages = [{"role": "system", "content": system_prompt}] + messages
-    tools = TOOLS_SCHEMA if online else None
+    tools = LOCAL_TOOLS_SCHEMA + (ONLINE_TOOLS_SCHEMA if online else [])
 
-    # Allow up to 4 tool-calling steps (e.g., Search -> Surf -> Answer)
-    for _ in range(4):
-        response = await asyncio.to_thread(
-            ollama.chat, model=MODEL_NAME, messages=full_messages, tools=tools
-        )
-        msg = response.message
+    for _ in range(8):
+        resp = await asyncio.to_thread(ollama.chat, model=MODEL_NAME, messages=full_messages, tools=tools)
+        msg = resp.message
         full_messages.append(msg)
-
         if not msg.tool_calls:
             return msg.content or ""
-
         for tc in msg.tool_calls:
-            fn_name = tc.function.name
             args = tc.function.arguments
             if isinstance(args, str):
                 args = json.loads(args)
-
-            if fn_name == "search_internet":
-                q = args.get("query", "")
-                await ws.send_json({"type": "status", "state": "surfing", "detail": f"Searching web: {q}"})
-                result = await asyncio.to_thread(search_internet, q)
-            elif fn_name == "surf_webpage":
-                u = args.get("url", "")
-                await ws.send_json({"type": "status", "state": "surfing", "detail": f"Surfing: {u}"})
-                result = await asyncio.to_thread(surf_webpage, u)
-            else:
-                result = "Unknown tool."
-
-            full_messages.append({"role": "tool", "content": result})
-
-    return "Apologies, I encountered a loop while gathering that information."
+            res = await execute_tool(tc.function.name, args or {}, ws)
+            full_messages.append({"role": "tool", "content": str(res)})
+    return "Maximum action steps reached for this request, Sir."
 
 
 @app.get("/")
@@ -209,22 +531,18 @@ async def get_ui():
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     history = []
-    await ws.send_json({"type": "network", "online": check_internet()})
-
+    await safe_send(ws, {"type": "network", "online": check_internet()})
     try:
         while True:
-            raw = await ws.receive_text()
-            payload = json.loads(raw)
-
+            payload = json.loads(await ws.receive_text())
             user_text = ""
             if payload.get("type") == "audio":
-                await ws.send_json({"type": "status", "state": "thinking", "detail": "Transcribing voice..."})
-                audio_bytes = base64.b64decode(payload["data"])
-                user_text = await asyncio.to_thread(transcribe_audio_bytes, audio_bytes)
+                await safe_send(ws, {"type": "status", "state": "thinking", "detail": "Transcribing voice..."})
+                user_text = await asyncio.to_thread(transcribe_audio_bytes, base64.b64decode(payload["data"]))
                 if not user_text:
-                    await ws.send_json({"type": "status", "state": "idle", "detail": "Didn't catch that."})
+                    await safe_send(ws, {"type": "status", "state": "idle", "detail": "Didn't catch that."})
                     continue
-                await ws.send_json({"type": "transcript", "text": user_text})
+                await safe_send(ws, {"type": "transcript", "text": user_text})
             elif payload.get("type") == "text":
                 user_text = payload.get("text", "").strip()
 
@@ -232,20 +550,18 @@ async def websocket_endpoint(ws: WebSocket):
                 continue
 
             history.append({"role": "user", "content": user_text})
-            history = history[-16:]  # Keep recent context
-
-            await ws.send_json({"type": "status", "state": "thinking", "detail": "Processing..."})
+            history = history[-16:]
+            await safe_send(ws, {"type": "status", "state": "thinking", "detail": "Processing..."})
             reply = await run_jarvis_agent(history, ws)
             history.append({"role": "assistant", "content": reply})
 
-            await ws.send_json({"type": "status", "state": "speaking", "detail": "Synthesizing audio..."})
+            await safe_send(ws, {"type": "status", "state": "speaking", "detail": "Synthesizing audio..."})
             audio_b64 = await asyncio.to_thread(synthesize_speech_b64, reply)
-
-            await ws.send_json({
-                "type": "response",
-                "text": reply,
-                "audio": audio_b64,
-            })
-
+            await safe_send(ws, {"type": "response", "text": reply, "audio": audio_b64})
     except WebSocketDisconnect:
         pass
+
+
+if __name__ == "__main__":
+    threading.Timer(1.5, lambda: webbrowser.open(f"http://{HOST}:{PORT}")).start()
+    uvicorn.run(app, host=HOST, port=PORT)

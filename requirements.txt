@@ -9,3 +9,6 @@ pyttsx3
 ddgs
 httpx
 beautifulsoup4
+psutil
+pyautogui
+pygetwindow
