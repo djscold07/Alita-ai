@@ -82,6 +82,7 @@ def surf_webpage(url: str) -> str:
             tag.decompose()
         text = " ".join(soup.get_text(separator=" ").split())
         return text[:6000] if text else "Page contained no readable text."
+    
     except Exception as e:
         return f"Could not surf {url}: {e}"
 
