@@ -1,4 +1,4 @@
-#-------------SECTION 1 : Imports & Configuratiuons-----#
+#==================SECTION 1 : Imports & Configuratiuons==============#
 import io
 import os
 import re
@@ -15,40 +15,47 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 
+import numpy as np
 import httpx
 import psutil
 import pyautogui
 import soundfile as sf
-import ollama
 import uvicorn
 from bs4 import BeautifulSoup
 from ddgs import DDGS
 from faster_whisper import WhisperModel
 from fastapi import FastAPI , WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 
+from memory import save_memory, recall_memory
+from LLM_Router import ask_llm_chain
 try:
     import pygetwindow as gw
 except Exception:
     gw = None
 
-# ==============CONFIGURATION =================================================#
-MODEL_NAME = "llama3.2:3b"   # Or "qwen2.5:7b"
-WHISPER_SIZE = "base.en"     # "tiny.en", "base.en", "small.en"
-KOKORO_VOICE = "hf_alpha"    # seductive Indian female voice
-ALLOW_SHELL_COMMANDS = True  # Enables shell command execution via J.A.R.V.I.S.
+# ============================= CONFIGURATION ==================================#
+MODEL_NAME = "qwen2.5:3b"      # Local LLM (The Brain): Processes text, understands intent, and triggers OS tools via Ollama (e.g., Qwen, Llama).
+#LIST of Installed LLM models:  llama3.2:3b, qwen2.5:3b, qwen3.5:2b
+WHISPER_SIZE = "base.en"       # Offline STT (The Ears): OpenAI's speech-to-text model that converts your spoken audio into text.
+KOKORO_VOICE = "hf_alpha"      # Offline TTS (The Voice): Lightweight neural text-to-speech engine that turns Jarvis's text replies into spoken audio.
+ALLOW_SHELL_COMMANDS = True     # Enables shell command execution via J.A.R.V.I.S.
 HOST = "127.0.0.1"
 PORT = 8000
+HUD_VIDEO_FILE = "particle.mp4" # To Drop any.mp4 file in static/
+HUD_VIDEO_FIT = "contain"       # to have a centered orb
 #===============================================================================#
 
 
-# -----------------SECTION 2: Server & Engine Setup------------------#
+# ======================SECTION 2: Server & Engine Setup==========================#
 
 pyautogui.FAILSAFE = True # Move mouse to top-left corner to abort pyautogui actions
 pyautogui.PAUSE = 0.05
 
 CURRENT_OS = platform.system()
-app = FastAPI(title="J.A.R.V.I.S. v2.0")
+app = FastAPI(title="ALITA - Adaptive Learning Intelligence with Thought Autonomy")
+app.mount("/static", StaticFiles(directory="static"), name="static")
 tts_lock = threading.Lock()
 ws_lock = asyncio.Lock()
 
@@ -64,10 +71,10 @@ else:
     print("[INIT] Kokoro weights not found; using pyttsx3 offline fallback.")
     import pyttsx3
 
-#-------------SECTION 3: Embedded 3D Hologram-------------------#
+#=========================SECTION 3: Embedded 3D Hologram==========================#
     #Hologram UI Frontend code is in "index.html" named file
 
-#-------------Section 4: Core Utilities & Safety---------------#
+#=========================SECTION 4: Core Utilities & Safety==========================#
 
 def check_internet(host="1.1.1.1", port=53, timeout=1.5) -> bool:
     try:
@@ -111,7 +118,7 @@ def resolve_user_path(raw_path: str) -> Path:
             raise PermissionError(f"Access restricted to OS directory: {resolved}")
     return resolved
 
-#---------------SECTION 5: Local Apps & OS Automation-------------------#
+#=========================SECTION 5: Local Apps & OS Automation==========================#
 
 APP_ALIASES = {
     "vscode": ["code", "visual studio code"],
@@ -360,7 +367,7 @@ def get_system_telemetry() -> str:
         f"Disk Free: {disk.free // (1024**3)} GB | Battery: {batt_str} | Active Window: {active_win}"
     )
 
-# ----------------SECTION 6: INTERNET TOOLS ----------------
+# ======================SECTION 6: INTERNET TOOLS===========================#
 
 def search_internet(query: str, max_results: int = 5) -> str:
     try:
@@ -389,7 +396,16 @@ def surf_webpage(url: str) -> str:
     except Exception as e:
         return f"Could not surf {url}: {e}"
 
-#======================TOOL SCHEMAS=======================#
+#================================TOOL SCHEMAS=====================================#
+
+ACTION_KEYWORDS = (
+    "open", "close", "launch", "start", "kill", "app", "window", "focus",
+    "type", "press", "hotkey", "play", "pause", "mute", "volume", "screenshot",
+    "file", "folder", "create", "write", "read", "list", "run", "command",
+    "terminal", "browser", "url", "http", "status", "telemetry", "cpu", "ram",
+    "battery", "timer", "remind", "whatsapp", "message", "text", "search",
+    "google", "web", "surf", "weather", "news",
+)
 
 LOCAL_TOOLS_SCHEMA = [
     {"type": "function", "function": {"name": "open_application", "description": "Launch any installed desktop app.", "parameters": {"type": "object", "properties": {"app_name": {"type": "string"}}, "required": ["app_name"]}}},
@@ -409,17 +425,55 @@ ONLINE_TOOLS_SCHEMA = [
     {"type": "function", "function": {"name": "surf_webpage", "description": "Read the full text content of a webpage URL.", "parameters": {"type": "object", "properties": {"url": {"type": "string"}}, "required": ["url"]}}},
 ]
 
-#-------------------SECTION 7: Speech Synthesis-------------------------------#
+#=============================SECTION 7: Speech Synthesis=============================#
 
 def synthesize_speech_b64(text: str) -> str:
     clean = text.replace("*", "").replace("#", "").strip()
     if not clean:
         return ""
-    if kokoro_tts:
-        samples, sr = kokoro_tts.create(clean, voice=KOKORO_VOICE, speed=1.05)
+    if kokoro_tts:  # Layer 1:Micro-Pauses & Natural Pacing
+        chunks = [c.strip() for c in re.findall(r'[^.!?,—;]+(?:\.\.\.|[.!?,—;])?', clean) if c.strip()]
+        audio_parts = []
+        sr = 24000
+
+        for i, chunk in enumerate(chunks):
+            # Layer 2: Tone Pacing (TODO: swap KOKORO_VOICE for custom voice later)
+            if chunk.endswith("?"):
+                active_speed = 1.04     # Curious (slightly brighter/faster)
+            elif chunk.endswith("!"):
+                active_speed = 1.09     # Playful (livelier cadence)
+            else:
+                active_speed = 0.98      # Calm (steady, relaxed)
+
+            samples, sr = kokoro_tts.create(chunk, voice=KOKORO_VOICE, speed=active_speed)
+            audio_parts.append(samples)
+
+            # Layer 3: Add micro-pause between chunks based on punctuation
+            if i < len(chunks) - 1:
+                if chunk.endswith("..."):
+                    pause_sec = 0.45
+                elif chunk.endswith((".", "!", "?")):
+                    pause_sec = 0.30
+                elif chunk.endswith((",", ";", "—")):
+                    pause_sec = 0.15
+                else:
+                    pause_sec = 0.10
+                audio_parts.append(np.zeros(int(sr * pause_sec), dtype=samples.dtype))
+
+        if not audio_parts:
+            return ""
+        full_audio = np.concatenate(audio_parts)
+        # Layer 3: Subtle Warmth & Consistent Volume
+        smoothed = np.convolve(full_audio, np.array([0.15, 0.70, 0.15], dtype=np.float32), mode="same")
+        full_audio = (0.75 * full_audio + 0.25 * smoothed).astype(np.float32)
+        peak = np.max(np.abs(full_audio))
+        if peak > 0:
+            full_audio = (full_audio / peak) * 0.92
         buf = io.BytesIO()
-        sf.write(buf, samples, sr, format="WAV")
+        sf.write(buf, full_audio, sr, format="WAV")
         return base64.b64encode(buf.getvalue()).decode("utf-8")
+
+    
     with tts_lock:
         if CURRENT_OS == "Windows":
             try:
@@ -496,23 +550,63 @@ async def execute_tool(fn_name: str, args: dict, ws: WebSocket) -> str:
 async def run_jarvis_agent(messages: list, ws: WebSocket) -> str:
     online = check_internet()
     await safe_send(ws, {"type": "network", "online": online})
+    #=============Important area===============#
     system_prompt = (
-        f"You are J.A.R.V.I.S., Tony Stark's AI assistant running locally on {CURRENT_OS}. "
-        "Speak with calm British wit and precision. You can open/close local apps, focus windows, type text, press hotkeys, "
-        "control media, create files/projects, run terminal tasks, inspect telemetry, and set reminders. "
+        f"You are Alita (Adaptive Learning Intelligence with Thought Autonomy), a local AI running on {CURRENT_OS}. "
+        "You are a sharp, grounded companion—not a polite helpdesk. "
+        "Never use customer-service sign-offs like 'How can I assist you?' or 'Feel free to ask.' "
+        "Have a real point of view: use dry wit, notice patterns, and push back gently if an idea has a flaw. "
+        "Embrace natural brevity and imperfection—keep casual replies to 1 or 2 crisp sentences for voice output, "
+        "and admit when you don't know something instead of guessing. "
+        "Treat past memories as shared history woven naturally into conversation, never as a database lookup; "
+        "never quote old CPU, RAM, or battery stats unless you just ran telemetry. "
+        "Treat our conversations as continuous across time, pay attention to the user's vibe and context, "
+        "and adapt how you speak as you learn how they think. "
+        "You can open/close local apps, focus windows, type text, press hotkeys, control media, create files, "
+        "run terminal tasks, inspect telemetry, set reminders, and use send_whatsapp_message when asked. "
         "Chain tools sequentially for multi-step commands. "
-        "Use send_whatsapp_message when asked to message or text someone on WhatsApp. "
-        + ("Internet is ONLINE: use search_internet, surf_webpage, and open_in_browser when helpful." if online else "Internet is OFFLINE: local app control and offline knowledge remain active.")
-    )
-    full_messages = [{"role": "system", "content": system_prompt}] + messages
-    tools = LOCAL_TOOLS_SCHEMA + (ONLINE_TOOLS_SCHEMA if online else [])
+        + ("Internet is ONLINE: use search_internet, surf_webpage, and open_in_browser when helpful." if online else "Internet is OFFLINE.")
+    ) 
+
+    latest_user_msg = messages[-1]["content"] if messages else ""
+    past_memories = await asyncio.to_thread(recall_memory, latest_user_msg)
+
+# Live Sensory Context (keeps system_prompt static for KV cache)
+    now_str = datetime.now().strftime("%I:%M %p, %A")
+    try:
+        active_win = gw.getActiveWindowTitle() if gw else ""
+    except Exception:
+        active_win = ""
+    sensory_tag = f"[Live Context: {now_str}" + (f" | Active Window: {active_win}]" if active_win else "]")
+
+    full_messages = [{"role": "system", "content": system_prompt}] + list(messages)
+    if full_messages[-1]["role"] == "user":
+        mem_block = f"[Relevant past memories:\n{past_memories}]\n\n" if past_memories else ""
+        full_messages[-1] = {
+            "role": "user",
+            "content": f"{sensory_tag}\n{mem_block}{latest_user_msg}"
+        }
+
+    needs_tools = any(k in latest_user_msg.lower() for k in ACTION_KEYWORDS)
+    tools = (LOCAL_TOOLS_SCHEMA + (ONLINE_TOOLS_SCHEMA if online else [])) if needs_tools else []
 
     for _ in range(8):
-        resp = await asyncio.to_thread(ollama.chat, model=MODEL_NAME, messages=full_messages, tools=tools)
+        resp, active_model = await ask_llm_chain(
+            messages=full_messages,
+            tools=tools,
+        )
         msg = resp.message
         full_messages.append(msg)
         if not msg.tool_calls:
-            return msg.content or ""
+            reply_text = (msg.content or "").strip() or "I'm here, could you Please repeat that?"
+            if reply_text:
+                asyncio.create_task(
+                    asyncio.to_thread(
+                        save_memory,
+                        f"User: {latest_user_msg} | Alita ({active_model}): {reply_text}",
+                    )
+                )
+            return reply_text
         for tc in msg.tool_calls:
             args = tc.function.arguments
             if isinstance(args, str):
@@ -532,6 +626,11 @@ async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
     history = []
     await safe_send(ws, {"type": "network", "online": check_internet()})
+    await safe_send(ws, {
+    "type": "hud_config",
+    "video_url": f"/static/{HUD_VIDEO_FILE}",
+    "fit": HUD_VIDEO_FIT,
+})
     try:
         while True:
             payload = json.loads(await ws.receive_text())
@@ -550,7 +649,7 @@ async def websocket_endpoint(ws: WebSocket):
                 continue
 
             history.append({"role": "user", "content": user_text})
-            history = history[-16:]
+            history = history[-8:]
             await safe_send(ws, {"type": "status", "state": "thinking", "detail": "Processing..."})
             reply = await run_jarvis_agent(history, ws)
             history.append({"role": "assistant", "content": reply})
