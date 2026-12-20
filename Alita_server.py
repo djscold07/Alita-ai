@@ -431,46 +431,16 @@ def synthesize_speech_b64(text: str) -> str:
     clean = text.replace("*", "").replace("#", "").strip()
     if not clean:
         return ""
-    if kokoro_tts:  # Layer 1:Micro-Pauses & Natural Pacing
-        chunks = [c.strip() for c in re.findall(r'[^.!?,—;]+(?:\.\.\.|[.!?,—;])?', clean) if c.strip()]
-        audio_parts = []
-        sr = 24000
+    if kokoro_tts:
+        samples, sr = kokoro_tts.create(
+            clean,
+            voice=KOKORO_VOICE,
+            speed=1.0,
+            lang="en-us"
+        )
 
-        for i, chunk in enumerate(chunks):
-            # Layer 2: Tone Pacing (TODO: swap KOKORO_VOICE for custom voice later)
-            if chunk.endswith("?"):
-                active_speed = 1.04     # Curious (slightly brighter/faster)
-            elif chunk.endswith("!"):
-                active_speed = 1.09     # Playful (livelier cadence)
-            else:
-                active_speed = 0.98      # Calm (steady, relaxed)
-
-            samples, sr = kokoro_tts.create(chunk, voice=KOKORO_VOICE, speed=active_speed)
-            audio_parts.append(samples)
-
-            # Layer 3: Add micro-pause between chunks based on punctuation
-            if i < len(chunks) - 1:
-                if chunk.endswith("..."):
-                    pause_sec = 0.45
-                elif chunk.endswith((".", "!", "?")):
-                    pause_sec = 0.30
-                elif chunk.endswith((",", ";", "—")):
-                    pause_sec = 0.15
-                else:
-                    pause_sec = 0.10
-                audio_parts.append(np.zeros(int(sr * pause_sec), dtype=samples.dtype))
-
-        if not audio_parts:
-            return ""
-        full_audio = np.concatenate(audio_parts)
-        # Layer 3: Subtle Warmth & Consistent Volume
-        smoothed = np.convolve(full_audio, np.array([0.15, 0.70, 0.15], dtype=np.float32), mode="same")
-        full_audio = (0.75 * full_audio + 0.25 * smoothed).astype(np.float32)
-        peak = np.max(np.abs(full_audio))
-        if peak > 0:
-            full_audio = (full_audio / peak) * 0.92
         buf = io.BytesIO()
-        sf.write(buf, full_audio, sr, format="WAV")
+        sf.write(buf, samples, sr, format="WAV")
         return base64.b64encode(buf.getvalue()).decode("utf-8")
 
     
