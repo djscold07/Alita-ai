@@ -48,8 +48,6 @@ M-Series (Master / Autonomous Phase)
 
 [ ] Custom model fine-tuning.
 
-📄 License
-
 
 
    
