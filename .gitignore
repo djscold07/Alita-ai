@@ -3,5 +3,5 @@
 __pycache__/
 *.pyc
 .env
-jarvis_memory/
+alita_memory/
 .vscode/

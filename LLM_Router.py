@@ -1,5 +1,4 @@
 from asyncio import timeout_at
-
 import httpx
 from ollama import AsyncClient
 
@@ -50,3 +49,40 @@ async def ask_llm_chain(
             last_error = str(e)
 
     raise RuntimeError(f"All LLMs in the chain failed. Last error: {last_error}")
+
+# Real-Time Token Streaming Router, it yeilds the reply token by token the instant as they are genrated by LLMs.
+async def stream_llm_chain(messages: list, has_image: bool = False):
+    """Streams tokens in real time from the first available model in LLM_CHAIN."""
+    order = (
+        [VISION_MODEL] + [m for m in LLM_CHAIN if m != VISION_MODEL]
+        if has_image
+        else LLM_CHAIN
+    )
+
+    client = AsyncClient()
+    last_error = None
+
+    for model_name in order:
+        try:
+            kwargs = {
+                "model": model_name,
+                "messages": messages,
+                "stream": True,
+                "keep_alive": "5m",
+            }
+            if model_name.startswith("qwen3"):
+                kwargs["think"] = False
+
+            stream = await client.chat(**kwargs)
+            print(f"[ROUTER] Streaming via: {model_name}")
+            async for part in stream:
+                token = part.message.content or ""
+                if token:
+                    yield token, model_name
+            return
+
+        except Exception as e:
+            print(f"[ROUTER] Stream failed on {model_name} ({e}). Failing over...")
+            last_error = str(e)
+
+    raise RuntimeError(f"All LLMs in the chain failed to stream. Last error: {last_error}")

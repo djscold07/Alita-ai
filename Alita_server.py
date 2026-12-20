@@ -21,6 +21,9 @@ import psutil
 import pyautogui
 import soundfile as sf
 import uvicorn
+
+from Voice_engine import VoiceEngine, SentenceBuffer
+from LLM_Router import ask_llm_chain, stream_llm_chain
 from bs4 import BeautifulSoup
 from ddgs import DDGS
 from faster_whisper import WhisperModel
@@ -39,7 +42,7 @@ except Exception:
 MODEL_NAME = "qwen2.5:3b"      # Local LLM (The Brain): Processes text, understands intent, and triggers OS tools via Ollama (e.g., Qwen, Llama).
 #LIST of Installed LLM models:  llama3.2:3b, qwen2.5:3b, qwen3.5:2b
 WHISPER_SIZE = "base.en"       # Offline STT (The Ears): OpenAI's speech-to-text model that converts your spoken audio into text.
-KOKORO_VOICE = "hf_alpha"      # Offline TTS (The Voice): Lightweight neural text-to-speech engine that turns Jarvis's text replies into spoken audio.
+KOKORO_VOICE = "hf_alpha"      # Offline TTS (The Voice): Lightweight neural text-to-speech engine that turns Alita's text replies into spoken audio.
 ALLOW_SHELL_COMMANDS = True     # Enables shell command execution via J.A.R.V.I.S.
 HOST = "127.0.0.1"
 PORT = 8000
@@ -70,6 +73,7 @@ if Path("kokoro-v1.0.onnx").exists() and Path("voices-v1.0.bin").exists():
 else:
     print("[INIT] Kokoro weights not found; using pyttsx3 offline fallback.")
     import pyttsx3
+voice_engine = VoiceEngine(kokoro_tts=kokoro_tts, voice=KOKORO_VOICE, lang="en-us")
 
 #=========================SECTION 3: Embedded 3D Hologram==========================#
     #Hologram UI Frontend code is in "index.html" named file
@@ -274,7 +278,7 @@ def operate_app(action: str, window_title: str = "", text: str = "", keys: list 
             pyautogui.press(mapped)
             return f"Executed media command: {mapped}"
         elif action == "screenshot":
-            out = Path.home() / "Desktop" / f"jarvis_screenshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
+            out = Path.home() / "Desktop" / f"alita_screenshot_{datetime.now().strftime('%Y%m%d_%H%M%S')}.png"
             pyautogui.screenshot(str(out))
             return f"Screenshot saved to {out}"
         return f"Unknown UI action '{action}'."
@@ -517,7 +521,7 @@ async def execute_tool(fn_name: str, args: dict, ws: WebSocket) -> str:
         await safe_send(ws, {"type": "status", "state": "thinking", "detail": f"Sending WhatsApp message to {args.get('recipient', '')}..."})
         return await asyncio.to_thread(send_whatsapp_message, args.get("recipient", ""), args.get("message", ""))
 
-async def run_jarvis_agent(messages: list, ws: WebSocket) -> str:
+async def run_alita_agent(messages: list, ws: WebSocket) -> str:
     online = check_internet()
     await safe_send(ws, {"type": "network", "online": online})
     #=============Important area===============#
@@ -560,6 +564,53 @@ async def run_jarvis_agent(messages: list, ws: WebSocket) -> str:
     needs_tools = any(k in latest_user_msg.lower() for k in ACTION_KEYWORDS)
     tools = (LOCAL_TOOLS_SCHEMA + (ONLINE_TOOLS_SCHEMA if online else [])) if needs_tools else []
 
+# Producer-Consumer Streaming TTS Pipeline (Low-Latency Chat Fast-Path)
+    if not needs_tools:
+        tts_queue = asyncio.Queue()
+        sentence_buf = SentenceBuffer(min_chars=50)
+        full_reply = []
+        active_model = MODEL_NAME
+
+        async def tts_consumer():
+            first_chunk = True
+            while True:
+                sentence = await tts_queue.get()
+                if sentence is None:  # End-of-stream signal
+                    break
+                audio_b64 = await asyncio.to_thread(voice_engine.synthesize_b64, sentence)
+                if audio_b64:
+                    if first_chunk:
+                        await safe_send(ws, {"type": "status", "state": "speaking", "detail": "Streaming voice..."})
+                        first_chunk = False
+                    await safe_send(ws, {"type": "audio_chunk", "audio": audio_b64})
+
+        consumer_task = asyncio.create_task(tts_consumer())
+
+        # Producer: stream LLM tokens -> SentenceBuffer -> tts_queue
+        async for token, model_used in stream_llm_chain(messages=full_messages):
+            active_model = model_used
+            full_reply.append(token)
+            ready_sentence = sentence_buf.add(token)
+            if ready_sentence:
+                await tts_queue.put(ready_sentence)
+
+        # Flush any leftover text at the end and shut down consumer
+        leftover = sentence_buf.flush()
+        if leftover:
+            await tts_queue.put(leftover)
+        await tts_queue.put(None)
+        await consumer_task
+
+        reply_text = "".join(full_reply).strip() or "I'm here, could you please repeat that?"
+        await safe_send(ws, {"type": "response_text", "text": reply_text})
+        asyncio.create_task(
+            asyncio.to_thread(
+                save_memory,
+                f"User: {latest_user_msg} | Alita ({active_model}): {reply_text}",
+            )
+        )
+        return reply_text, True
+
     for _ in range(8):
         resp, active_model = await ask_llm_chain(
             messages=full_messages,
@@ -576,14 +627,14 @@ async def run_jarvis_agent(messages: list, ws: WebSocket) -> str:
                         f"User: {latest_user_msg} | Alita ({active_model}): {reply_text}",
                     )
                 )
-            return reply_text
+            return reply_text, False
         for tc in msg.tool_calls:
             args = tc.function.arguments
             if isinstance(args, str):
                 args = json.loads(args)
             res = await execute_tool(tc.function.name, args or {}, ws)
             full_messages.append({"role": "tool", "content": str(res)})
-    return "Maximum action steps reached for this request, Sir."
+    return "Maximum action steps reached for this request, Sir.", False
 
 
 @app.get("/")
@@ -621,12 +672,13 @@ async def websocket_endpoint(ws: WebSocket):
             history.append({"role": "user", "content": user_text})
             history = history[-8:]
             await safe_send(ws, {"type": "status", "state": "thinking", "detail": "Processing..."})
-            reply = await run_jarvis_agent(history, ws)
+            reply, streamed = await run_alita_agent(history, ws)
             history.append({"role": "assistant", "content": reply})
 
-            await safe_send(ws, {"type": "status", "state": "speaking", "detail": "Synthesizing audio..."})
-            audio_b64 = await asyncio.to_thread(synthesize_speech_b64, reply)
-            await safe_send(ws, {"type": "response", "text": reply, "audio": audio_b64})
+            if not streamed:
+                await safe_send(ws, {"type": "status", "state": "speaking", "detail": "Synthesizing audio..."})
+                audio_b64 = await asyncio.to_thread(voice_engine.synthesize_b64, reply)
+                await safe_send(ws, {"type": "response", "text": reply, "audio": audio_b64})
     except WebSocketDisconnect:
         pass
 

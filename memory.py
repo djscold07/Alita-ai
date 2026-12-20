@@ -4,9 +4,9 @@ import chromadb
 
 EMBED_MODEL = "nomic-embed-text"
 
-# Saves long-term memories directly inside D:\jarvis-ai\jarvis_memory
-chroma_client = chromadb.PersistentClient(path="./jarvis_memory")
-collection = chroma_client.get_or_create_collection(name="jarvis_long_term")
+# Saves long-term memories directly inside D:\alita-ai\alita_memory
+chroma_client = chromadb.PersistentClient(path="./alita_memory")
+collection = chroma_client.get_or_create_collection(name="alita_long_term")
 
 
 def _get_embedding(text: str) -> list[float]:

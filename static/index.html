@@ -95,7 +95,7 @@
     }
     .chat-log::-webkit-scrollbar { display: none; }
     .msg-user { color: #93c5fd; margin-bottom: 6px; }
-    .msg-jarvis { color: #ffe08a; margin-bottom: 10px; text-shadow: 0 0 8px rgba(255,170,0,0.25); }
+    .msg-alita { color: #ffe08a; margin-bottom: 10px; text-shadow: 0 0 8px rgba(255,170,0,0.25); }
 
     .controls {
       position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%);
@@ -211,33 +211,56 @@
       chatLog.appendChild(div);
       chatLog.scrollTop = chatLog.scrollHeight;
     }
+    // Frontend Audio Stream Queue (Seamless Chunk Playback)
+    const audioQueue = [];
+    let isPlayingQueue = false;
 
-    async function playJarvisAudio(b64) {
-      if (!b64) { updateState("idle", "STANDBY"); return; }
-      if (audioCtx.state === "suspended") await audioCtx.resume();
+    function enqueueAudio(b64) {
+      if (!b64) return;
+      audioQueue.push(b64);
+      if (!isPlayingQueue) {
+        playNextChunk();
+      }
+    }
 
-      const binary = atob(b64);
-      const bytes = new Uint8Array(binary.length);
-      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-
-      const audioBuffer = await audioCtx.decodeAudioData(bytes.buffer);
-      const source = audioCtx.createBufferSource();
-      source.buffer = audioBuffer;
-
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 128;
-      dataArray = new Uint8Array(analyser.frequencyBinCount);
-      source.connect(analyser);
-      analyser.connect(audioCtx.destination);
-
-      updateState("speaking", "SPEAKING");
-      startAmpLoop();
-
-      source.onended = () => {
+    async function playNextChunk() {
+      if (audioQueue.length === 0) {
+        isPlayingQueue = false;
         analyser = null;
         updateState("idle", "STANDBY");
-      };
-      source.start();
+        return;
+      }
+
+      isPlayingQueue = true;
+      const b64 = audioQueue.shift();
+
+      try {
+        if (audioCtx.state === "suspended") await audioCtx.resume();
+        const binary = atob(b64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+
+        const audioBuffer = await audioCtx.decodeAudioData(bytes.buffer);
+        const source = audioCtx.createBufferSource();
+        source.buffer = audioBuffer;
+
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 128;
+        dataArray = new Uint8Array(analyser.frequencyBinCount);
+        source.connect(analyser);
+        analyser.connect(audioCtx.destination);
+
+        updateState("speaking", "SPEAKING");
+        startAmpLoop();
+
+        source.onended = () => {
+          playNextChunk(); // Immediately trigger the next chunk in line
+        };
+        source.start();
+      } catch (err) {
+        console.error("Audio chunk playback error:", err);
+        playNextChunk();
+      }
     }
 
     ws.onmessage = (event) => {
@@ -255,10 +278,14 @@
         updateState(msg.state, msg.detail || msg.state);
       } else if (msg.type === "transcript") {
         addLog("msg-user", "YOU", msg.text);
+      } else if (msg.type === "audio_chunk") {
+        enqueueAudio(msg.audio);
+      } else if (msg.type === "response_text") {
+        addLog("msg-alita", "ALITA", msg.text);
       } else if (msg.type === "response") {
-        addLog("msg-jarvis", "ALITA", msg.text);
-        playJarvisAudio(msg.audio);
-      }
+        addLog("msg-alita", "ALITA", msg.text);
+        enqueueAudio(msg.audio);
+      } 
     };
 
     function sendText() {
