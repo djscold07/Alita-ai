@@ -1,4 +1,6 @@
 #==================SECTION 1 : Imports & Configuratiuons==============#
+import mimetypes
+mimetypes.add_type("video/webm", ".webm")
 import io
 import os
 import re
