@@ -282,6 +282,30 @@ body.island-mode #alita-island {
       animation: pulseBtn 1s infinite alternate;
     }
     @keyframes pulseBtn { from { box-shadow: 0 0 8px #ff6b2b; } to { box-shadow: 0 0 24px #ffae2b; } }
+    /* Magnetic edge & corner docking curves */
+body.island-mode #alita-island {
+  transition: border-radius 0.18s ease;
+}
+body.island-mode #alita-island.dock-left {
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left-color: transparent;
+}
+body.island-mode #alita-island.dock-right {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right-color: transparent;
+}
+body.island-mode #alita-island.dock-top {
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+  border-top-color: transparent;
+}
+body.island-mode #alita-island.dock-bottom {
+  border-bottom-left-radius: 0;
+  border-bottom-right-radius: 0;
+  border-bottom-color: transparent;
+}
    /*=================================== CSS END ==================================== */
   </style>
  
@@ -612,6 +636,15 @@ window.focusCommandInput = () => {
     ? document.getElementById("island-input")
     : document.querySelector(".controls input");
   if (input) input.focus();
+};
+// Sync magnetic dock state from Python into CSS
+window.setIslandDock = (dockClasses) => {
+  const island = document.getElementById("alita-island");
+  if (!island) return;
+  island.classList.remove("dock-left", "dock-right", "dock-top", "dock-bottom");
+  if (dockClasses) {
+    dockClasses.split(" ").filter(Boolean).forEach((cls) => island.classList.add(cls));
+  }
 };
  // =========================== JAVASCRIPT END==============================
   </script>
