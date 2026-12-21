@@ -15,13 +15,31 @@ PORT = 8000
 
 # Window geometry
 HUD_W, HUD_H = 1100, 700
-ISLAND_W, ISLAND_H = 740, 145
+ISLAND_W, ISLAND_H = 420, 68
+ISLAND_CORNER_RADIUS = 34  # Soft pill curve
 
-# Windows hotkey constants (Alt + Space)
+# Windows hotkey & window style constants
 MOD_ALT = 0x0001
 MOD_NOREPEAT = 0x4000
 VK_SPACE = 0x20
 WM_HOTKEY = 0x0312
+
+GWL_STYLE = -16
+WS_CAPTION = 0x00C00000
+WS_THICKFRAME = 0x00040000
+SWP_NOMOVE = 0x0002
+SWP_NOSIZE = 0x0001
+SWP_NOZORDER = 0x0004
+SWP_FRAMECHANGED = 0x0020
+DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWCP_ROUND = 2
+
+WINDOW_TITLE = "ALITA // Neural Interface"
+
+user32 = ctypes.windll.user32
+gdi32 = ctypes.windll.gdi32
+dwmapi = ctypes.windll.dwmapi
+user32.FindWindowW.restype = wintypes.HWND
 
 
 def run_server():
@@ -54,10 +72,54 @@ class AlitaController:
         self.mode = "hud"      # "hud" or "island"
         self.visible = True
         self.force_quit = False
+        self._hwnd = None
+        self._hud_style = None
+
+    def _get_hwnd(self):
+        if not self._hwnd:
+            self._hwnd = user32.FindWindowW(None, WINDOW_TITLE)
+            if self._hwnd and self._hud_style is None:
+                self._hud_style = user32.GetWindowLongW(self._hwnd, GWL_STYLE)
+        return self._hwnd
 
     def _screen_size(self):
-        user32 = ctypes.windll.user32
         return user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+
+    def _apply_window_shape(self, island: bool):
+        hwnd = self._get_hwnd()
+        if not hwnd:
+            return
+
+        if island:
+            # Remove title bar & resize border
+            frameless_style = self._hud_style & ~(WS_CAPTION | WS_THICKFRAME)
+            user32.SetWindowLongW(hwnd, GWL_STYLE, frameless_style)
+            user32.SetWindowPos(
+                hwnd, None, 0, 0, 0, 0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED
+            )
+            # Wait briefly for resize to settle, then apply DPI-safe curved pill region
+            time.sleep(0.08)
+            rect = wintypes.RECT()
+            if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                phys_w = rect.right - rect.left
+                phys_h = rect.bottom - rect.top
+                curve = min(phys_h, max(ISLAND_CORNER_RADIUS * 2, int(phys_h * 0.65)))
+                rgn = gdi32.CreateRoundRectRgn(0, 0, phys_w + 1, phys_h + 1, curve, curve)
+                user32.SetWindowRgn(hwnd, rgn, True)
+        else:
+            # Restore standard HUD frame & clear custom region
+            user32.SetWindowRgn(hwnd, None, True)
+            if self._hud_style is not None:
+                user32.SetWindowLongW(hwnd, GWL_STYLE, self._hud_style)
+                user32.SetWindowPos(
+                    hwnd, None, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED
+                )
+            pref = ctypes.c_int(DWMWCP_ROUND)
+            dwmapi.DwmSetWindowAttribute(
+                hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), ctypes.sizeof(pref)
+            )
 
     def set_mode(self, mode: str):
         if not self.window:
@@ -69,7 +131,9 @@ class AlitaController:
             self.window.on_top = True
             self.window.resize(ISLAND_W, ISLAND_H)
             self.window.move((sw - ISLAND_W) // 2, 18)
+            threading.Thread(target=self._apply_window_shape, args=(True,), daemon=True).start()
         else:
+            self._apply_window_shape(False)
             self.window.on_top = False
             self.window.resize(HUD_W, HUD_H)
             self.window.move((sw - HUD_W) // 2, max(20, (sh - HUD_H) // 2))
@@ -110,7 +174,6 @@ class AlitaController:
             self.show_window("island")
 
     def on_closing(self):
-        """Intercept the X button: hide to system tray unless Quit was clicked."""
         if self.force_quit:
             return True
         threading.Thread(target=self.hide_window, daemon=True).start()
@@ -133,12 +196,11 @@ def start_tray(ctrl: AlitaController):
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit Alita", lambda icon, item: ctrl.quit_app()),
     )
-    ctrl.tray = pystray.Icon("AlitaAI", make_tray_icon(), "ALITA // Neural Interface", menu)
+    ctrl.tray = pystray.Icon("AlitaAI", make_tray_icon(), WINDOW_TITLE, menu)
     ctrl.tray.run()
 
 
 def hotkey_listener(ctrl: AlitaController):
-    user32 = ctypes.windll.user32
     if not user32.RegisterHotKey(None, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE):
         print("[HOTKEY] Alt+Space is already claimed by another app.")
         return
@@ -159,7 +221,7 @@ if __name__ == "__main__":
 
     ctrl = AlitaController()
     window = webview.create_window(
-        "ALITA // Neural Interface",
+        WINDOW_TITLE,
         f"http://{HOST}:{PORT}",
         width=HUD_W,
         height=HUD_H,

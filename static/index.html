@@ -4,6 +4,170 @@
   <meta charset="UTF-8" />
   <title>ALITA // Neural Interface</title>
   <style>
+    /*================ CSS START- Styling and Look================== */
+    /* --- Dynamic Island Mode (Minimal Pill + LOQ Core Ring) --- */
+#alita-island {
+  display: none;
+}
+
+body.island-mode {
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  background: #080a0f;
+}
+
+/* Hide every HUD element (video, status bars, chat) in Island mode */
+body.island-mode > *:not(#alita-island) {
+  display: none !important;
+}
+
+body.island-mode #alita-island {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100vw;
+  height: 100vh;
+  padding: 0 14px;
+  box-sizing: border-box;
+  background: radial-gradient(circle at 28px 50%, rgba(255, 195, 77, 0.12), rgba(8, 10, 15, 0.98) 55%);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 34px;
+  user-select: none;
+}
+
+/* Draggable LOQ-style glowing ring */
+.island-core {
+  width: 38px;
+  height: 38px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: grab;
+}
+.island-core:active {
+  cursor: grabbing;
+}
+
+.loq-ring {
+  width: 30px;
+  height: 30px;
+  overflow: visible;
+}
+.loq-ring .track {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 3;
+}
+.loq-ring .arc {
+  fill: none;
+  stroke: #f5f7fa;
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-dasharray: 58 24;
+  transform-origin: 18px 18px;
+  filter: drop-shadow(0 0 6px rgba(255, 255, 255, 0.65));
+  transition: stroke 0.35s ease, filter 0.35s ease;
+  animation: loq-breathe 3.2s ease-in-out infinite;
+}
+.loq-ring .dot {
+  fill: #f5f7fa;
+  transition: fill 0.35s ease;
+}
+
+/* 4-State LOQ Ring Colors & Motion */
+#alita-island[data-state="thinking"] .loq-ring .arc {
+  stroke: #ffb333;
+  filter: drop-shadow(0 0 8px rgba(255, 179, 51, 0.9));
+  animation: loq-spin 0.95s linear infinite;
+}
+#alita-island[data-state="thinking"] .loq-ring .dot { fill: #ffb333; }
+
+#alita-island[data-state="surfing"] .loq-ring .arc {
+  stroke: #38bdf8;
+  filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.9));
+  animation: loq-spin 1.3s linear infinite;
+}
+#alita-island[data-state="surfing"] .loq-ring .dot { fill: #38bdf8; }
+
+#alita-island[data-state="speaking"] .loq-ring .arc {
+  stroke: #ff7a33;
+  filter: drop-shadow(0 0 10px rgba(255, 122, 51, 0.95));
+  animation: loq-pulse 0.7s ease-in-out infinite;
+}
+#alita-island[data-state="speaking"] .loq-ring .dot { fill: #ff7a33; }
+
+@keyframes loq-breathe {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
+}
+@keyframes loq-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+@keyframes loq-pulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.85; }
+  50% { transform: scale(1.06); opacity: 1; }
+}
+
+/* Minimal command input */
+#island-input {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  color: #f3f4f6;
+  font-size: 13.5px;
+  font-family: inherit;
+  letter-spacing: 0.3px;
+}
+#island-input::placeholder {
+  color: rgba(255, 255, 255, 0.38);
+}
+
+/* Minimal circular icon buttons */
+.island-btn {
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: #e5e7eb;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-size: 14px;
+  transition: background 0.2s, border-color 0.2s, color 0.2s;
+}
+.island-btn:hover {
+  background: rgba(255, 179, 51, 0.18);
+  border-color: rgba(255, 179, 51, 0.5);
+  color: #ffe08a;
+}
+.island-btn.listening {
+  background: rgba(239, 68, 68, 0.25);
+  border-color: #ef4444;
+  color: #fca5a5;
+}
+
+#mode-toggle-btn {
+  border: 1px solid rgba(255, 179, 51, 0.45);
+  background: rgba(15, 12, 8, 0.75);
+  color: #ffe08a;
+  padding: 0 12px;
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 12px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+}
+#mode-toggle-btn:hover {
+  background: rgba(255, 179, 51, 0.2);
+}
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       background: radial-gradient(circle at center, #0e131f 0%, #05070c 70%, #020305 100%);
@@ -118,8 +282,11 @@
       animation: pulseBtn 1s infinite alternate;
     }
     @keyframes pulseBtn { from { box-shadow: 0 0 8px #ff6b2b; } to { box-shadow: 0 0 24px #ffae2b; } }
+   /*=================================== CSS END ==================================== */
   </style>
+ 
 </head>
+<!-- ====================== HTML START Layout & Buttons ============================ -->
 <body>
   <div id="hud-stage">
     <video id="hud-video" autoplay loop muted playsinline>
@@ -139,8 +306,10 @@
     <input type="text" id="text-input" placeholder="Command ALITA to operate apps, search, or initiate work..." />
     <button id="send-btn">TRANSMIT</button>
   </div>
+<!-- ================================= HTML END ======================================= -->
 
-  <script>
+<script>
+  // ====================== JAVASCRIPT START- Logic & Behaviour ================================
     const hudVideo = document.getElementById("hud-video");
     const statusText = document.getElementById("status-text");
     const netDot = document.getElementById("net-dot");
@@ -337,6 +506,7 @@
 
     // Set initial idle playback rate once video metadata loads
     hudVideo.addEventListener("loadedmetadata", () => updateState("idle", "STANDBY"));
+    
     // Dynamic Island <-> Full HUD controller
 const controlsEl = document.querySelector(".controls");
 if (controlsEl && !document.getElementById("mode-toggle-btn")) {
@@ -352,16 +522,99 @@ if (controlsEl && !document.getElementById("mode-toggle-btn")) {
   controlsEl.appendChild(modeBtn);
 }
 
+// Build minimal Dynamic Island pill
+if (!document.getElementById("alita-island")) {
+  const island = document.createElement("div");
+  island.id = "alita-island";
+  island.dataset.state = "idle";
+  island.innerHTML = `
+    <div class="island-core pywebview-drag-region" title="Drag Alita anywhere">
+      <svg class="loq-ring" viewBox="0 0 36 36">
+        <circle class="track" cx="18" cy="18" r="13"></circle>
+        <circle class="arc" cx="18" cy="18" r="13"></circle>
+        <circle class="dot" cx="18" cy="18" r="3"></circle>
+      </svg>
+    </div>
+    <input id="island-input" type="text" placeholder="Ask Alita..." autocomplete="off" />
+    <button id="island-mic-btn" class="island-btn" type="button" title="Toggle Mic">🎙</button>
+    <button id="island-hud-btn" class="island-btn" type="button" title="Expand to Full HUD">⤢</button>
+  `;
+  document.body.appendChild(island);
+
+  // Send command from Island through the existing HUD input + submit button
+  const islandInput = document.getElementById("island-input");
+  islandInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && islandInput.value.trim()) {
+      const hudInput = document.querySelector(".controls input");
+      const hudSend = document.querySelector(".controls button[type='submit'], #send-btn, #transmit-btn")
+        || Array.from(document.querySelectorAll(".controls button")).find(b => /transmit|send/i.test(b.textContent));
+      if (hudInput) {
+        hudInput.value = islandInput.value.trim();
+        islandInput.value = "";
+        if (hudSend) hudSend.click();
+        else hudInput.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+      }
+    }
+  });
+
+  // Wire Island Mic button to existing HUD Mic button
+  const islandMic = document.getElementById("island-mic-btn");
+  islandMic.onclick = () => {
+    if (typeof micBtn !== "undefined" && micBtn) {
+      micBtn.click();
+    }
+  };
+
+  // Sync listening highlight from HUD micBtn
+  if (typeof micBtn !== "undefined" && micBtn) {
+    new MutationObserver(() => {
+      islandMic.classList.toggle("listening", micBtn.classList.contains("listening"));
+    }).observe(micBtn, { attributes: true, attributeFilter: ["class"] });
+  }
+
+  // Expand back to Full HUD
+  document.getElementById("island-hud-btn").onclick = () => {
+    if (window.pywebview && window.pywebview.api) {
+      window.pywebview.api.toggle_mode();
+    }
+  };
+
+  // Sync 4-State Spine into the LOQ Ring
+  if (typeof updateState === "function") {
+    const _origUpdateState = updateState;
+    updateState = (state, label) => {
+      _origUpdateState(state, label);
+      island.dataset.state = state || "idle";
+      if (state === "thinking") islandInput.placeholder = "Thinking...";
+      else if (state === "surfing") islandInput.placeholder = "Searching web...";
+      else if (state === "speaking") islandInput.placeholder = "Speaking...";
+      else islandInput.placeholder = "Ask Alita...";
+    };
+  }
+}
+
 window.setAlitaMode = (mode) => {
-  document.body.classList.toggle("island-mode", mode === "island");
+  const isIsland = mode === "island";
+  document.body.classList.toggle("island-mode", isIsland);
   const btn = document.getElementById("mode-toggle-btn");
-  if (btn) btn.textContent = mode === "island" ? "HUD" : "ISLAND";
+  if (btn) btn.textContent = isIsland ? "HUD" : "ISLAND";
+
+  // Pause particle.mp4 in Island mode to save CPU/GPU; resume in HUD mode
+  if (typeof hudVideo !== "undefined" && hudVideo) {
+    if (isIsland) hudVideo.pause();
+    else hudVideo.play().catch(() => {});
+  }
 };
 
 window.focusCommandInput = () => {
-  const input = document.querySelector(".controls input");
+  const isIsland = document.body.classList.contains("island-mode");
+  const input = isIsland
+    ? document.getElementById("island-input")
+    : document.querySelector(".controls input");
   if (input) input.focus();
 };
+ // =========================== JAVASCRIPT END==============================
   </script>
+ 
 </body>
 </html>
