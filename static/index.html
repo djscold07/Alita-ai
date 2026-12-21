@@ -337,6 +337,31 @@
 
     // Set initial idle playback rate once video metadata loads
     hudVideo.addEventListener("loadedmetadata", () => updateState("idle", "STANDBY"));
+    // Dynamic Island <-> Full HUD controller
+const controlsEl = document.querySelector(".controls");
+if (controlsEl && !document.getElementById("mode-toggle-btn")) {
+  const modeBtn = document.createElement("button");
+  modeBtn.id = "mode-toggle-btn";
+  modeBtn.type = "button";
+  modeBtn.textContent = "ISLAND";
+  modeBtn.onclick = () => {
+    if (window.pywebview && window.pywebview.api) {
+      window.pywebview.api.toggle_mode();
+    }
+  };
+  controlsEl.appendChild(modeBtn);
+}
+
+window.setAlitaMode = (mode) => {
+  document.body.classList.toggle("island-mode", mode === "island");
+  const btn = document.getElementById("mode-toggle-btn");
+  if (btn) btn.textContent = mode === "island" ? "HUD" : "ISLAND";
+};
+
+window.focusCommandInput = () => {
+  const input = document.querySelector(".controls input");
+  if (input) input.focus();
+};
   </script>
 </body>
 </html>
