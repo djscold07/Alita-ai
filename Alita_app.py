@@ -1,6 +1,7 @@
 import ctypes
 from ctypes import wintypes
 import os
+import sys
 import shutil
 import subprocess
 import urllib.request
@@ -410,6 +411,10 @@ if __name__ == "__main__":
     threading.Thread(target=ensure_ollama_running, daemon=True).start()
     threading.Thread(target=run_server, daemon=True).start()
     wait_for_server()
+
+    from Alita_island import run_island
+    start_hud = "--hud" in sys.argv
+    sys.exit(run_island(host=HOST, port=PORT, start_hud=start_hud))
 
     ctrl = AlitaController()
     window = webview.create_window(
