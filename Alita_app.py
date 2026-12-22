@@ -1,6 +1,9 @@
 import ctypes
 from ctypes import wintypes
 import os
+import shutil
+import subprocess
+import urllib.request
 import socket
 import threading
 import time
@@ -36,7 +39,11 @@ SWP_NOACTIVATE = 0x0010
 SWP_FRAMECHANGED = 0x0020
 SPI_GETWORKAREA = 0x0030
 DWMWA_WINDOW_CORNER_PREFERENCE = 33
+DWMWCP_DONOTROUND = 1
 DWMWCP_ROUND = 2
+DWMWA_BORDER_COLOR = 34
+DWMWA_COLOR_NONE = 0xFFFFFFFE
+DWMWA_COLOR_DEFAULT = 0xFFFFFFFF
 RGN_OR = 2
 
 WINDOW_TITLE = "ALITA // Neural Interface"
@@ -53,6 +60,63 @@ gdi32.CombineRgn.argtypes = [wintypes.HRGN, wintypes.HRGN, wintypes.HRGN, ctypes
 gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
 user32.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
 
+# To Auto-start Ollama server 
+OLLAMA_VERSION_URL = "http://127.0.0.1:11434/api/version"
+
+def _ollama_is_up(timeout: float = 0.5) -> bool:
+    try:
+        with socket.create_connection(("127.0.0.1", 11434), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def ensure_ollama_running(wait_seconds: int = 30) -> bool:
+    if _ollama_is_up():
+        print("[OLLAMA] Server already running.")
+        return True
+
+    ollama_bin = shutil.which("ollama")
+    if not ollama_bin:
+        local_app_data = os.environ.get("LOCALAPPDATA", "")
+        candidate = (
+            os.path.join(local_app_data, "Programs", "Ollama", "ollama.exe")
+            if local_app_data
+            else ""
+        )
+        if candidate and os.path.exists(candidate):
+            ollama_bin = candidate
+
+    if not ollama_bin:
+        print("[OLLAMA] Executable not found on PATH or default install path.")
+        return False
+
+    print(f"[OLLAMA] Starting background server ({ollama_bin})...")
+    try:
+        proc = subprocess.Popen(
+            [ollama_bin, "serve"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    except OSError as exc:
+        print(f"[OLLAMA] Failed to launch: {exc}")
+        return False
+
+    deadline = time.monotonic() + wait_seconds
+    while time.monotonic() < deadline:
+        if _ollama_is_up():
+            print("[OLLAMA] Server ready.")
+            return True
+        if proc.poll() is not None:
+            err = (proc.stderr.read() or b"").decode("utf-8", errors="replace").strip()
+            print(f"[OLLAMA] Exited early (code {proc.returncode}): {err}")
+            return False
+        time.sleep(0.5)
+
+    print("[OLLAMA] Timed out waiting for server on port 11434.")
+    return False
 
 def run_server():
     config = uvicorn.Config(fastapi_app, host=HOST, port=PORT, log_level="warning")
@@ -108,34 +172,8 @@ class AlitaController:
         return rect
 
     def _update_island_region(self, hwnd, docks):
-        """Apply rounded pill clip, flattening whichever edges are docked to the screen border."""
-        rect = wintypes.RECT()
-        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-            return
-
-        phys_w = rect.right - rect.left
-        phys_h = rect.bottom - rect.top
-        curve = min(phys_h, max(ISLAND_CORNER_RADIUS * 2, int(phys_h * 0.65)))
-        half_c = max(1, curve // 2)
-
-        rgn = gdi32.CreateRoundRectRgn(0, 0, phys_w + 1, phys_h + 1, curve, curve)
-
-        # Fill corner cutouts on docked edges so they sit flush against the monitor border
-        patches = []
-        if "left" in docks:
-            patches.append(gdi32.CreateRectRgn(0, 0, half_c, phys_h + 1))
-        if "right" in docks:
-            patches.append(gdi32.CreateRectRgn(phys_w - half_c, 0, phys_w + 1, phys_h + 1))
-        if "top" in docks:
-            patches.append(gdi32.CreateRectRgn(0, 0, phys_w + 1, half_c))
-        if "bottom" in docks:
-            patches.append(gdi32.CreateRectRgn(0, phys_h - half_c, phys_w + 1, phys_h + 1))
-
-        for patch in patches:
-            gdi32.CombineRgn(rgn, rgn, patch, RGN_OR)
-            gdi32.DeleteObject(patch)
-
-        user32.SetWindowRgn(hwnd, rgn, True)
+        """Clear any legacy GDI clip so Windows 11 DWM handles smooth rounded corners."""
+        user32.SetWindowRgn(hwnd, None, True)
 
     def _sync_dock_css(self, docks):
         dock_classes = " ".join(f"dock-{d}" for d in sorted(docks))
@@ -156,13 +194,31 @@ class AlitaController:
                 hwnd, None, 0, 0, 0, 0,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED
             )
-            time.sleep(0.08)
+
+            # Wait for pywebview resize() to settle so we clip the real Island size, not HUD size
+            for _ in range(15):
+                rect = wintypes.RECT()
+                if user32.GetWindowRect(hwnd, ctypes.byref(rect)) and (rect.bottom - rect.top) < 200:
+                    break
+                time.sleep(0.04)
+
             if self._last_island_pos:
                 px, py = self._last_island_pos
                 user32.SetWindowPos(
                     hwnd, None, px, py, 0, 0,
                     SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE
                 )
+
+            # Use Windows 11's native anti-aliased rounded corners without the grey border
+            round_pref = ctypes.c_int(DWMWCP_ROUND)
+            dwmapi.DwmSetWindowAttribute(
+                 hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(round_pref), ctypes.sizeof(round_pref)
+            )
+            no_border = ctypes.c_uint(DWMWA_COLOR_NONE)
+            dwmapi.DwmSetWindowAttribute(
+                hwnd, DWMWA_BORDER_COLOR, ctypes.byref(no_border), ctypes.sizeof(no_border)
+            )
+
             self._update_island_region(hwnd, self._last_docks)
             self._sync_dock_css(self._last_docks)
             time.sleep(0.1)
@@ -179,7 +235,11 @@ class AlitaController:
             dwmapi.DwmSetWindowAttribute(
                 hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ctypes.byref(pref), ctypes.sizeof(pref)
             )
-
+            def_border = ctypes.c_uint(DWMWA_COLOR_DEFAULT)
+            dwmapi.DwmSetWindowAttribute(
+                hwnd, DWMWA_BORDER_COLOR, ctypes.byref(def_border), ctypes.sizeof(def_border)
+            )
+    
     def on_moved(self):
         """Debounce drag events and magnetically snap once the mouse is released."""
         if self.mode != "island" or self._snapping:
@@ -347,6 +407,7 @@ def hotkey_listener(ctrl: AlitaController):
 
 
 if __name__ == "__main__":
+    threading.Thread(target=ensure_ollama_running, daemon=True).start()
     threading.Thread(target=run_server, daemon=True).start()
     wait_for_server()
 
