@@ -3,9 +3,9 @@ import httpx
 from ollama import AsyncClient
 
 # Priority order: Primary -> Fast Fallback -> Multimodal Backup
-LLM_CHAIN = [ "qwen2.5:3b",
+LLM_CHAIN = [# "qwen2.5:3b",
              # "llama3.2:3b",
-             #   "qwen3.5:2b",
+                "qwen3.5:2b",
 ]
 VISION_MODEL = "qwen3.5:2b"
 
