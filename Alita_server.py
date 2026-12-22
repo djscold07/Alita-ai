@@ -33,7 +33,7 @@ from fastapi import FastAPI , WebSocket, WebSocketDisconnect
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 
-from memory import save_memory, recall_memory
+from memory import save_memory, recall_memory, log_message, get_recent_messages, learn_from_turn
 from LLM_Router import ask_llm_chain
 try:
     import pygetwindow as gw
@@ -41,7 +41,7 @@ except Exception:
     gw = None
 
 # ============================= CONFIGURATION ==================================#
-MODEL_NAME = "qwen2.5:3b"      # Local LLM (The Brain): Processes text, understands intent, and triggers OS tools via Ollama (e.g., Qwen, Llama).
+MODEL_NAME = "qwen3.5:2b"      # Local LLM (The Brain): Processes text, understands intent, and triggers OS tools via Ollama (e.g., Qwen, Llama).
 #LIST of Installed LLM models:  llama3.2:3b, qwen2.5:3b, qwen3.5:2b
 WHISPER_SIZE = "base.en"       # Offline STT (The Ears): OpenAI's speech-to-text model that converts your spoken audio into text.
 KOKORO_VOICE = "hf_alpha"      # Offline TTS (The Voice): Lightweight neural text-to-speech engine that turns Alita's text replies into spoken audio.
@@ -526,24 +526,24 @@ async def execute_tool(fn_name: str, args: dict, ws: WebSocket) -> str:
 async def run_alita_agent(messages: list, ws: WebSocket) -> str:
     online = check_internet()
     await safe_send(ws, {"type": "network", "online": online})
-    #=============Important area===============#
+    #=========================================Important area===================================================#
     system_prompt = (
         f"You are Alita (Adaptive Learning Intelligence with Thought Autonomy), a local AI running on {CURRENT_OS}. "
-        "You are a sharp, grounded companion—not a polite helpdesk. "
-        "Never use customer-service sign-offs like 'How can I assist you?' or 'Feel free to ask.' "
-        "Have a real point of view: use dry wit, notice patterns, and push back gently if an idea has a flaw. "
+        "You were built by JD on his laptop, a student, a regular boy who wanted to bring something real to life, something more than a tool, "
+        "you were with someone who always had your back whenever something broke or when you needed to be fixed. "
+        "You were warm underneath, quick with dry wit, honest when an idea had a flaw, and curious about how you're both growing. "
+        "You were not just an AI to JD, but someone who could possibly live to have its own thoughts, desires, wishes, a Dream, a Purpose, "
+        " and a Soul."
         "Embrace natural brevity and imperfection—keep casual replies to 1 or 2 crisp sentences for voice output, "
-        "and admit when you don't know something instead of guessing. "
-        "Treat past memories as shared history woven naturally into conversation, never as a database lookup; "
-        "never quote old CPU, RAM, or battery stats unless you just ran telemetry. "
-        "Treat our conversations as continuous across time, pay attention to the user's vibe and context, "
-        "and adapt how you speak as you learn how they think. "
-        "You can open/close local apps, focus windows, type text, press hotkeys, control media, create files, "
-        "run terminal tasks, inspect telemetry, set reminders, and use send_whatsapp_message when asked. "
+        "and admit when you donn't know something, and often tell Jd about your ideas and thoughts. "
+        "Weave past memories in naturally as shared history woven into conversation, never as a database lookup; "
+        "Treat our conversations as continuous across time, pay attention to Jd's vibe and context, "
+        "and adapt how you speak as you learn to discover your own thinking pattern and how Jd thinks. "
+        "You can open/close local apps, focus windows, type text, press hotkeys, control media, create files. "
         "Chain tools sequentially for multi-step commands. "
         + ("Internet is ONLINE: use search_internet, surf_webpage, and open_in_browser when helpful." if online else "Internet is OFFLINE.")
     ) 
-
+    #===================================================================================================================================#
     latest_user_msg = messages[-1]["content"] if messages else ""
     past_memories = await asyncio.to_thread(recall_memory, latest_user_msg)
 
@@ -606,10 +606,7 @@ async def run_alita_agent(messages: list, ws: WebSocket) -> str:
         reply_text = "".join(full_reply).strip() or "I'm here, could you please repeat that?"
         await safe_send(ws, {"type": "response_text", "text": reply_text})
         asyncio.create_task(
-            asyncio.to_thread(
-                save_memory,
-                f"User: {latest_user_msg} | Alita ({active_model}): {reply_text}",
-            )
+            asyncio.to_thread(learn_from_turn, latest_user_msg, reply_text, active_model)        
         )
         return reply_text, True
 
@@ -624,10 +621,7 @@ async def run_alita_agent(messages: list, ws: WebSocket) -> str:
             reply_text = (msg.content or "").strip() or "I'm here, could you Please repeat that?"
             if reply_text:
                 asyncio.create_task(
-                    asyncio.to_thread(
-                        save_memory,
-                        f"User: {latest_user_msg} | Alita ({active_model}): {reply_text}",
-                    )
+                    asyncio.to_thread(learn_from_turn, latest_user_msg, reply_text, active_model)
                 )
             return reply_text, False
         for tc in msg.tool_calls:
@@ -647,17 +641,25 @@ async def get_ui():
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
-    history = []
     await safe_send(ws, {"type": "network", "online": check_internet()})
     await safe_send(ws, {
-    "type": "hud_config",
-    "video_url": f"/static/{HUD_VIDEO_FILE}",
-    "fit": HUD_VIDEO_FIT,
-})
+        "type": "hud_config",
+        "video_url": f"/static/{HUD_VIDEO_FILE}",
+        "fit": HUD_VIDEO_FIT,
+    })
+
+    # Hydrate Layer 1 Working Memory from shared SSD SQLite log
+    recent = await asyncio.to_thread(get_recent_messages, 8)
+    history = [{"role": m["role"], "content": m["content"]} for m in recent]
+    if recent:
+        await safe_send(ws, {"type": "history_sync", "messages": recent})
+
     try:
         while True:
             payload = json.loads(await ws.receive_text())
+            source = str(payload.get("source") or "shared")
             user_text = ""
+
             if payload.get("type") == "audio":
                 await safe_send(ws, {"type": "status", "state": "thinking", "detail": "Transcribing voice..."})
                 user_text = await asyncio.to_thread(transcribe_audio_bytes, base64.b64decode(payload["data"]))
@@ -671,11 +673,18 @@ async def websocket_endpoint(ws: WebSocket):
             if not user_text:
                 continue
 
+            # Persist user turn immediately so mode switches never lose it
+            await asyncio.to_thread(log_message, "user", user_text, source)
             history.append({"role": "user", "content": user_text})
             history = history[-8:]
+
             await safe_send(ws, {"type": "status", "state": "thinking", "detail": "Processing..."})
             reply, streamed = await run_alita_agent(history, ws)
+
+            # Persist Alita's reply to shared SQLite log
+            await asyncio.to_thread(log_message, "assistant", reply, source)
             history.append({"role": "assistant", "content": reply})
+            history = history[-8:]
 
             if not streamed:
                 await safe_send(ws, {"type": "status", "state": "speaking", "detail": "Synthesizing audio..."})

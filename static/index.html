@@ -479,7 +479,15 @@ body.island-mode #alita-island.dock-bottom {
       } else if (msg.type === "response") {
         addLog("msg-alita", "ALITA", msg.text);
         enqueueAudio(msg.audio);
-      } 
+      } else if (msg.type === "history_sync" && Array.isArray(msg.messages)) {
+    msg.messages.forEach((m) => {
+      if (m.role === "user") {
+        addLog("msg-user", "YOU", m.content);
+      } else if (m.role === "assistant") {
+        addLog("msg-alita", "ALITA", m.content);
+      }
+    });
+  }
     };
 
     function sendText() {
