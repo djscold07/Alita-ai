@@ -1,4 +1,4 @@
-# Alita Adaptive-Learning-Intelligence-with-Thought-Autonomous (formerly Jarvis AI)
+# Alita Adaptive-Learning-Intelligence-with-Thought-Autonomous 
 
 A local, privacy-first, voice-interactive AI assistant designed for natural responses, contextual memory, and future desktop autonomy.
 
