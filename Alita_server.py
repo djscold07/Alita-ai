@@ -469,7 +469,13 @@ def synthesize_speech_b64(text: str) -> str:
 
 
 def transcribe_audio_bytes(audio_bytes: bytes) -> str:
-    segments, _ = stt_model.transcribe(io.BytesIO(audio_bytes), beam_size=5)
+    segments, _ = stt_model.transcribe(
+        io.BytesIO(audio_bytes),
+        beam_size=1,
+        vad_filter=True,
+        vad_parameters=dict(min_silence_duration_ms=500),
+        hotwords="Alita, JD, Ollama, ChromaDB, PySide6, VS Code",
+    )
     return " ".join(seg.text.strip() for seg in segments).strip()
 
 
