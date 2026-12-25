@@ -342,7 +342,9 @@ body.island-mode #alita-island.dock-bottom {
     const textInput = document.getElementById("text-input");
     const micBtn = document.getElementById("mic-btn");
 
-    const ws = new WebSocket(`ws://${location.host}/ws`);
+    const wsProto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${wsProto}//${location.host}/ws`);
+
     const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 
     let analyser = null;
