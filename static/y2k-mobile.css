@@ -1,0 +1,216 @@
+/* ==========================================================================
+   ALITA v6.4 — 2000s Futuristic Cyber-HUD (Scoped strictly to Android/Mobile)
+   Zero effect on PC desktop HUD or PySide6 Dynamic Island.
+   ========================================================================== */
+
+/* --- Base Viewport & OLED Backdrop --- */
+html[data-ui="y2k-mobile"],
+html[data-ui="y2k-mobile"] body:not(.island-mode) {
+  height: 100dvh;
+  width: 100vw;
+  overflow: hidden;
+  background: #020408;
+  color: #d9f7ff;
+  font-family: "Consolas", "Courier New", "Segoe UI", monospace;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* --- Full-Bleed 9:16 Video + Subtle Y2K Scanlines --- */
+html[data-ui="y2k-mobile"] #hud-stage {
+  background: #020408;
+  animation: none;
+}
+
+html[data-ui="y2k-mobile"] #hud-stage::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  background:
+    repeating-linear-gradient(
+      0deg,
+      rgba(56, 242, 255, 0.035) 0px,
+      rgba(56, 242, 255, 0.035) 1px,
+      transparent 1px,
+      transparent 3px
+    ),
+    radial-gradient(circle at 50% 42%, transparent 45%, rgba(2, 5, 12, 0.82) 100%);
+}
+
+html[data-ui="y2k-mobile"] #hud-video {
+  --base-scale: 1.08; /* Crops out tiny bottom-right watermark cleanly */
+  width: 100vw;
+  height: 100dvh;
+  object-fit: cover;
+  mix-blend-mode: normal;
+  transform: scale(calc(var(--base-scale) + var(--amp) * 0.14));
+  filter: brightness(calc(0.92 + var(--amp) * 0.42)) contrast(1.06);
+}
+
+/* --- Mobile 4-State Spine Tuning --- */
+html[data-ui="y2k-mobile"] #hud-video.state-idle {
+  --base-scale: 1.08;
+  filter: brightness(0.88) saturate(1.0);
+}
+html[data-ui="y2k-mobile"] #hud-video.state-listening {
+  --base-scale: 1.1;
+  filter: brightness(calc(1.05 + var(--amp) * 0.35)) saturate(1.25) hue-rotate(-10deg);
+}
+html[data-ui="y2k-mobile"] #hud-video.state-thinking {
+  --base-scale: 1.09;
+  filter: brightness(1.18) saturate(1.3) contrast(1.1);
+}
+html[data-ui="y2k-mobile"] #hud-video.state-surfing {
+  --base-scale: 1.09;
+  filter: brightness(1.2) saturate(1.35) hue-rotate(18deg);
+}
+html[data-ui="y2k-mobile"] #hud-video.state-speaking {
+  --base-scale: 1.12;
+  filter: brightness(calc(1.08 + var(--amp) * 0.45)) saturate(1.2) contrast(1.08);
+}
+
+/* --- Top Chamfered Telemetry Bar --- */
+html[data-ui="y2k-mobile"] .hud-top {
+  top: calc(10px + env(safe-area-inset-top));
+  left: 12px;
+  right: 12px;
+  gap: 8px;
+  flex-wrap: wrap;
+  pointer-events: auto;
+}
+
+html[data-ui="y2k-mobile"] .badge {
+  border: 1px solid rgba(56, 242, 255, 0.45);
+  background: rgba(5, 14, 24, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #aef4ff;
+  padding: 6px 10px;
+  border-radius: 0;
+  font-size: 10.5px;
+  letter-spacing: 1.4px;
+  box-shadow: 0 0 14px rgba(56, 242, 255, 0.16), inset 0 0 10px rgba(56, 242, 255, 0.08);
+  clip-path: polygon(8px 0, 100% 0, 100% calc(100% - 8px), calc(100% - 8px) 100%, 0 100%, 0 8px);
+}
+
+html[data-ui="y2k-mobile"] .dot {
+  width: 7px;
+  height: 7px;
+  margin-right: 6px;
+}
+
+/* --- Y2K / DESK Theme Toggle (Hidden on PC, always tappable on Android) --- */
+#y2k-ui-toggle {
+  display: none;
+  pointer-events: auto;
+}
+
+html[data-mobile="true"] #y2k-ui-toggle,
+html[data-ui="y2k-mobile"] #y2k-ui-toggle {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid rgba(255, 191, 71, 0.55);
+  background: rgba(14, 16, 24, 0.78);
+  color: #ffd479;
+  padding: 6px 10px;
+  font-size: 10px;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  border-radius: 0;
+  cursor: pointer;
+  clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+}
+
+/* --- Translucent Terminal Chat Feed --- */
+html[data-ui="y2k-mobile"] .chat-log {
+  left: 12px;
+  right: 12px;
+  transform: none;
+  width: auto;
+  bottom: calc(88px + env(safe-area-inset-bottom));
+  max-height: 28dvh;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  background: linear-gradient(180deg, rgba(4, 12, 22, 0.42), rgba(4, 10, 18, 0.82));
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid rgba(56, 242, 255, 0.28);
+  border-left: 3px solid #38f2ff;
+  box-shadow: 0 0 20px rgba(0, 0, 0, 0.55);
+  clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 0 100%);
+}
+
+html[data-ui="y2k-mobile"] .msg-user {
+  color: #7ee8ff;
+  margin-bottom: 6px;
+}
+
+html[data-ui="y2k-mobile"] .msg-alita {
+  color: #ffe29a;
+  margin-bottom: 10px;
+  text-shadow: 0 0 8px rgba(255, 184, 77, 0.25);
+}
+
+/* --- Thumb-Friendly Bottom Cyber Command Dock --- */
+html[data-ui="y2k-mobile"] .controls {
+  left: 12px;
+  right: 12px;
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  transform: none;
+  width: auto;
+  gap: 8px;
+  padding: 8px;
+  background: rgba(5, 13, 24, 0.84);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(56, 242, 255, 0.42);
+  box-shadow: 0 0 22px rgba(56, 242, 255, 0.14);
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+}
+
+html[data-ui="y2k-mobile"] input[type="text"] {
+  min-width: 0;
+  padding: 11px 12px;
+  font-size: 14px;
+  background: rgba(2, 8, 16, 0.88);
+  border: 1px solid rgba(56, 242, 255, 0.35);
+  border-radius: 2px;
+  color: #e6fbff;
+}
+
+html[data-ui="y2k-mobile"] input[type="text"]:focus {
+  border-color: #38f2ff;
+  box-shadow: 0 0 12px rgba(56, 242, 255, 0.3);
+}
+
+html[data-ui="y2k-mobile"] #mic-btn,
+html[data-ui="y2k-mobile"] #send-btn {
+  padding: 0 13px;
+  min-height: 44px;
+  border-radius: 2px;
+  font-size: 11.5px;
+  letter-spacing: 1.1px;
+  white-space: nowrap;
+  background: rgba(56, 242, 255, 0.14);
+  border: 1px solid rgba(56, 242, 255, 0.55);
+  color: #bdf7ff;
+}
+
+html[data-ui="y2k-mobile"] #send-btn {
+  background: rgba(255, 184, 77, 0.16);
+  border-color: rgba(255, 184, 77, 0.6);
+  color: #ffe094;
+}
+
+html[data-ui="y2k-mobile"] #mic-btn.listening {
+  background: rgba(255, 65, 54, 0.45);
+  border-color: #ff574d;
+  color: #ffffff;
+}
+
+/* --- Hide Desktop-Only PySide6 Island Button on Android --- */
+html[data-ui="y2k-mobile"] #mode-toggle-btn {
+  display: none !important;
+}

@@ -707,13 +707,15 @@ async def websocket_endpoint(ws: WebSocket):
 
     try:
         await safe_send(ws, {"type": "network", "online": check_internet()})
+        # [v6.4 UPDATED] Include mobile_video_url alongside desktop video_url
         await safe_send(ws, {
             "type": "hud_config",
             "video_url": f"/static/{HUD_VIDEO_FILE}",
+            "mobile_video_url": "/static/alita_android_bg.mp4",
             "fit": HUD_VIDEO_FIT,
         })
 
-        # Also initializes isolated SQLite + ChromaDB files immediately on first connect
+        # Hydrate Layer 1 Working Memory from user's isolated SQLite DB
         recent = await asyncio.to_thread(get_recent_messages, 8, user_ctx.user_id)
         history = [{"role": m["role"], "content": m["content"]} for m in recent]
         if recent:
@@ -737,6 +739,15 @@ async def websocket_endpoint(ws: WebSocket):
 
         while True:
             payload = json.loads(await ws.receive_text())
+
+            # [v6.4 ADDED] Log client device & active UI mode on connect
+            if payload.get("type") == "client_info":
+                print(
+                    f"[WS] Client device={payload.get('device', 'unknown')} "
+                    f"ui={payload.get('ui', 'desktop')} user={user_ctx.user_id}"
+                )
+                continue
+
             source = str(payload.get("source") or "shared")
             user_text = ""
 
