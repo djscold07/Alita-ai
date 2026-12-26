@@ -1,17 +1,20 @@
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+import re
 import sqlite3
 import threading
 import uuid
-from datetime import datetime
-from pathlib import Path
 
 import chromadb
 import ollama
 
-# Single unified SSD folder for both Pill & Full HUD
-MEMORY_DIR = Path("./alita_memory")
-MEMORY_DIR.mkdir(parents=True, exist_ok=True)
+BASE_DIR = Path(__file__).resolve().parent
+MEMORY_ROOT = (BASE_DIR / "alita_memory").resolve()
+USERS_ROOT = (MEMORY_ROOT / "users").resolve()
+DEFAULT_USER_ID = "owner"
 
-CHAT_DB_PATH = MEMORY_DIR / "alita_chat.db"
 EMBED_MODEL = "nomic-embed-text"
 FACT_MODEL = "qwen3.5:2b"
 
@@ -19,14 +22,37 @@ FACT_MODEL = "qwen3.5:2b"
 RECALL_MAX_DISTANCE = 0.48
 DUPLICATE_DISTANCE = 0.14
 
-_db_lock = threading.Lock()
-_chroma_lock = threading.Lock()
+_VALID_USER_ID = re.compile(r"^[a-z0-9_]+$")
 
-# ==============================================================================
-# Layer 2: SQLite Episodic Memory (Unified Pill <-> Full HUD Chat History)
-# ==============================================================================
-def _connect_db() -> sqlite3.Connection:
-    conn = sqlite3.connect(CHAT_DB_PATH, timeout=5.0)
+
+@dataclass
+class _UserMemoryStore:
+    user_id: str
+    memory_dir: Path
+    chat_db_path: Path
+    db_lock: threading.Lock
+    chroma_lock: threading.Lock
+    chroma_client: chromadb.PersistentClient
+    facts_collection: object
+
+
+_stores_lock = threading.Lock()
+_stores: dict[str, _UserMemoryStore] = {}
+
+
+def _resolve_user_dir(user_id: str) -> tuple[str, Path]:
+    uid = (user_id or DEFAULT_USER_ID).strip().lower()
+    if not _VALID_USER_ID.match(uid):
+        raise ValueError(f"Invalid user_id: {user_id!r}")
+    USERS_ROOT.mkdir(parents=True, exist_ok=True)
+    user_dir = (USERS_ROOT / uid).resolve()
+    if not user_dir.is_relative_to(USERS_ROOT):
+        raise ValueError("Resolved user directory escaped USERS_ROOT")
+    return uid, user_dir
+
+
+def _connect_db(db_path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(db_path, timeout=5.0)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA busy_timeout = 5000;")
     conn.execute("PRAGMA journal_mode = WAL;")
@@ -34,8 +60,8 @@ def _connect_db() -> sqlite3.Connection:
     return conn
 
 
-def init_db():
-    with _db_lock, _connect_db() as conn:
+def _init_db(db_path: Path, db_lock: threading.Lock):
+    with db_lock, closing(_connect_db(db_path)) as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS messages (
@@ -53,16 +79,55 @@ def init_db():
         conn.commit()
 
 
-init_db()
+def get_store(user_id: str = DEFAULT_USER_ID) -> _UserMemoryStore:
+    uid, user_dir = _resolve_user_dir(user_id)
+    with _stores_lock:
+        existing = _stores.get(uid)
+        if existing is not None:
+            return existing
+
+        user_dir.mkdir(parents=True, exist_ok=True)
+        chat_db_path = user_dir / "alita_chat.db"
+        db_lock = threading.Lock()
+        chroma_lock = threading.Lock()
+        _init_db(chat_db_path, db_lock)
+
+        chroma_client = chromadb.PersistentClient(path=str(user_dir))
+        facts_collection = chroma_client.get_or_create_collection(
+            name="alita_facts",
+            metadata={"hnsw:space": "cosine"},
+        )
+
+        store = _UserMemoryStore(
+            user_id=uid,
+            memory_dir=user_dir,
+            chat_db_path=chat_db_path,
+            db_lock=db_lock,
+            chroma_lock=chroma_lock,
+            chroma_client=chroma_client,
+            facts_collection=facts_collection,
+        )
+        _stores[uid] = store
+        print(f"[MEMORY] Ready store: {uid} -> {user_dir}")
+        return store
 
 
-def log_message(role: str, content: str, source: str = "shared"):
-    """Persist every user/assistant message to SSD for cross-mode continuity."""
+# ==============================================================================
+# Layer 2: SQLite Episodic Memory (Per-User Chat History)
+# ==============================================================================
+def log_message(
+    role: str,
+    content: str,
+    source: str = "shared",
+    user_id: str = DEFAULT_USER_ID,
+):
+    """Persist every user/assistant message into that user's isolated SQLite DB."""
     clean = (content or "").strip()
     if not clean:
         return
+    store = get_store(user_id)
     ts = datetime.now().isoformat(timespec="seconds")
-    with _db_lock, _connect_db() as conn:
+    with store.db_lock, closing(_connect_db(store.chat_db_path)) as conn:
         conn.execute(
             "INSERT INTO messages (role, content, source, created_at) VALUES (?, ?, ?, ?)",
             (role, clean, source, ts),
@@ -70,9 +135,10 @@ def log_message(role: str, content: str, source: str = "shared"):
         conn.commit()
 
 
-def get_recent_messages(limit: int = 8) -> list[dict]:
-    """Hydrate Layer 1 Working Memory from SSD in exact chronological order (<1 ms)."""
-    with _connect_db() as conn:
+def get_recent_messages(limit: int = 8, user_id: str = DEFAULT_USER_ID) -> list[dict]:
+    """Hydrate Layer 1 Working Memory from that user's isolated SQLite DB."""
+    store = get_store(user_id)
+    with store.db_lock, closing(_connect_db(store.chat_db_path)) as conn:
         rows = conn.execute(
             "SELECT role, content, source, created_at FROM messages ORDER BY id DESC LIMIT ?",
             (limit,),
@@ -84,15 +150,8 @@ def get_recent_messages(limit: int = 8) -> list[dict]:
 
 
 # ==============================================================================
-# Layer 3: ChromaDB Semantic Memory (Distilled Long-Term Facts)
+# Layer 3: ChromaDB Semantic Memory (Per-User Long-Term Facts)
 # ==============================================================================
-chroma_client = chromadb.PersistentClient(path=str(MEMORY_DIR))
-facts_collection = chroma_client.get_or_create_collection(
-    name="alita_facts",
-    metadata={"hnsw:space": "cosine"},
-)
-
-
 def _get_embedding(text: str) -> list[float] | None:
     try:
         res = ollama.embed(model=EMBED_MODEL, input=text, keep_alive="15m")
@@ -102,8 +161,13 @@ def _get_embedding(text: str) -> list[float] | None:
         return None
 
 
-def save_memory(text: str, role: str = "fact", category: str = "general") -> bool:
-    """Save a distilled fact to ChromaDB, skipping near-duplicates."""
+def save_memory(
+    text: str,
+    role: str = "fact",
+    category: str = "general",
+    user_id: str = DEFAULT_USER_ID,
+) -> bool:
+    """Save a distilled fact to that user's ChromaDB collection, skipping near-duplicates."""
     clean = (text or "").strip()
     if len(clean) < 10:
         return False
@@ -112,10 +176,10 @@ def save_memory(text: str, role: str = "fact", category: str = "general") -> boo
     if emb is None:
         return False
 
-    with _chroma_lock:
-        # Deduplication check against closest existing fact
-        if facts_collection.count() > 0:
-            check = facts_collection.query(
+    store = get_store(user_id)
+    with store.chroma_lock:
+        if store.facts_collection.count() > 0:
+            check = store.facts_collection.query(
                 query_embeddings=[emb],
                 n_results=1,
                 include=["distances"],
@@ -124,36 +188,44 @@ def save_memory(text: str, role: str = "fact", category: str = "general") -> boo
             if dists and dists[0] < DUPLICATE_DISTANCE:
                 return False
 
-        facts_collection.add(
+        store.facts_collection.add(
             ids=[str(uuid.uuid4())],
             embeddings=[emb],
             documents=[clean],
             metadatas=[{
                 "role": role,
                 "category": category,
+                "user_id": store.user_id,
                 "saved_at": datetime.now().isoformat(timespec="seconds"),
             }],
         )
-    print(f"[MEMORY] Learned: {clean}")
+    print(f"[MEMORY:{store.user_id}] Learned: {clean}")
     return True
 
 
-def recall_memory(query: str, top_k: int = 4) -> str:
-    """Return only genuinely relevant long-term facts (filtered by cosine distance)."""
+def recall_memory(
+    query: str,
+    top_k: int = 4,
+    user_id: str = DEFAULT_USER_ID,
+) -> str:
+    """Return only genuinely relevant long-term facts from that user's store."""
     if not query or len(query.strip()) < 4:
         return ""
-    if facts_collection.count() == 0:
-        return ""
+
+    store = get_store(user_id)
+    with store.chroma_lock:
+        if store.facts_collection.count() == 0:
+            return ""
 
     emb = _get_embedding(query)
     if emb is None:
         return ""
 
-    with _chroma_lock:
-        count = facts_collection.count()
+    with store.chroma_lock:
+        count = store.facts_collection.count()
         if count == 0:
             return ""
-        results = facts_collection.query(
+        results = store.facts_collection.query(
             query_embeddings=[emb],
             n_results=min(top_k, count),
             include=["documents", "distances"],
@@ -179,22 +251,41 @@ _TRIVIAL_PHRASES = {
 }
 
 
-def learn_from_turn(user_msg: str, alita_reply: str, model: str = FACT_MODEL):
-    """Distill durable personal facts/preferences from a turn; ignore small talk."""
+def learn_from_turn(
+    user_msg: str,
+    alita_reply: str,
+    model: str = FACT_MODEL,
+    user_id: str = DEFAULT_USER_ID,
+    display_name: str = "JD",
+    is_owner: bool = True,
+):
+    """Distill durable facts into that user's store; keep SELF milestones owner-only."""
     u = (user_msg or "").strip()
     if len(u) < 12 or u.lower().rstrip("!.?") in _TRIVIAL_PHRASES:
         return
 
-    prompt = (
-        "You are Alita's long-term memory filter. Extract ONLY durable facts worth remembering months from now.\n"
-        "Use two prefixes:\n"
-        "- USER: permanent facts, personality traits, habits, projects, goals, or preferences about him.\n"
-        "- SELF: milestones in Alita's own evolution, upgrades, or shared dynamics between you and him.\n"
-        "Skip greetings, small talk, and temporary moods. Never copy or quote raw dialogue.\n"
-        "If nothing is worth keeping permanently, reply with ONLY the word NONE.\n\n"
-        f"Creator said: {u}\n"
-        f"Alita replied: {(alita_reply or '')[:180]}"
-    )
+    if is_owner:
+        prompt = (
+            "You are a strict fact extractor for Alita's memory.\n"
+            "Extract ONLY concrete, permanent facts EXPLICITLY stated in the Creator's message below.\n"
+            "Strict rules:\n"
+            "- NEVER invent, guess, or assume hobbies, colors, projects, or upgrades.\n"
+            "- Ignore greetings, server tests, small talk, and poetic or roleplay lines.\n"
+            "- Use 'USER:' ONLY for a real fact the Creator explicitly stated about himself.\n"
+            "- Use 'SELF:' ONLY if the Creator explicitly stated a real upgrade or milestone for Alita.\n"
+            "- If the Creator did not state a concrete permanent fact, reply with ONLY the word NONE.\n\n"
+            f"Creator said: {u}"
+        )
+    else:
+        prompt = (
+            f"You are a strict fact extractor for a guest user named {display_name}.\n"
+            "Extract ONLY concrete, permanent facts EXPLICITLY stated in the user's message below.\n"
+            "NEVER invent, guess, or assume anything. Ignore greetings, tests, and small talk.\n"
+            "- Use 'USER:' ONLY for a real fact the user explicitly stated about themselves.\n"
+            "- If no concrete permanent fact was stated, reply with ONLY the word NONE.\n\n"
+            f"{display_name} said: {u}"
+        )
+
 
     try:
         res = ollama.chat(
@@ -214,10 +305,10 @@ def learn_from_turn(user_msg: str, alita_reply: str, model: str = FACT_MODEL):
             if upper.startswith("USER:"):
                 fact = line[5:].strip()
                 if len(fact) >= 12:
-                    save_memory(fact, role="fact", category="user")
-            elif upper.startswith("SELF:"):
+                    save_memory(fact, role="fact", category="user", user_id=user_id)
+            elif is_owner and upper.startswith("SELF:"):
                 fact = line[5:].strip()
                 if len(fact) >= 12:
-                    save_memory(fact, role="self", category="self")
+                    save_memory(fact, role="self", category="self", user_id=user_id)
     except Exception as exc:
-        print(f"[MEMORY] Background distill skipped: {exc}")
+        print(f"[MEMORY:{user_id}] Background distill skipped: {exc}")

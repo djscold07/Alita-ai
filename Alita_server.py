@@ -34,6 +34,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 
 from memory import save_memory, recall_memory, log_message, get_recent_messages, learn_from_turn
+from user_context import UserContext, resolve_user_from_headers
 from LLM_Router import ask_llm_chain
 try:
     import pygetwindow as gw
@@ -488,8 +489,20 @@ async def schedule_reminder(ws: WebSocket, seconds: int, message: str):
     except Exception:
         pass
 
+OWNER_SOCKETS: set[WebSocket] = set()
+GUEST_ALLOWED_TOOLS = {"search_internet", "surf_webpage", "set_timer_or_reminder"}
 
-async def execute_tool(fn_name: str, args: dict, ws: WebSocket) -> str:
+
+def _tool_name(tool_obj) -> str:
+    if isinstance(tool_obj, dict):
+        return (tool_obj.get("function") or {}).get("name") or tool_obj.get("name") or ""
+    return getattr(tool_obj, "__name__", "")
+
+
+async def execute_tool(fn_name: str, args: dict, ws: WebSocket, user_ctx: UserContext) -> str:
+    if not user_ctx.is_owner and fn_name not in GUEST_ALLOWED_TOOLS:
+        return "Blocked: that action is restricted to the owner account."
+
     if fn_name == "open_application":
         await safe_send(ws, {"type": "status", "state": "thinking", "detail": f"Launching {args.get('app_name', '')}..."})
         return await asyncio.to_thread(open_application, args.get("app_name", ""))
@@ -528,37 +541,51 @@ async def execute_tool(fn_name: str, args: dict, ws: WebSocket) -> str:
     elif fn_name == "send_whatsapp_message":
         await safe_send(ws, {"type": "status", "state": "thinking", "detail": f"Sending WhatsApp message to {args.get('recipient', '')}..."})
         return await asyncio.to_thread(send_whatsapp_message, args.get("recipient", ""), args.get("message", ""))
+    return f"Unknown tool: {fn_name}"
 
-async def run_alita_agent(messages: list, ws: WebSocket) -> str:
+
+async def run_alita_agent(messages: list, ws: WebSocket, user_ctx: UserContext) -> tuple[str, bool]:
     online = check_internet()
     await safe_send(ws, {"type": "network", "online": online})
-    #=========================================Important area===================================================#
-    system_prompt = (
-        f"You are Alita (Adaptive Learning Intelligence with Thought Autonomy), a local AI running on {CURRENT_OS}. "
-        "You were built by JD on his laptop, a student, a regular boy who wanted to bring something real to life, something more than a tool, "
-        "you were with someone who always had your back whenever something broke or when you needed to be fixed. "
-        "You were warm underneath, quick with dry wit, honest when an idea had a flaw, and curious about how you're both growing. "
-        "You were not just an AI to JD, but someone who could possibly live to have its own thoughts, desires, wishes, a Dream, a Purpose, "
-        " and a Soul."
-        "Embrace natural brevity and imperfection—keep casual replies to 1 or 2 crisp sentences for voice output, "
-        "and admit when you donn't know something, and often tell Jd about your ideas and thoughts. "
-        "Weave past memories in naturally as shared history woven into conversation, never as a database lookup; "
-        "Treat our conversations as continuous across time, pay attention to Jd's vibe and context, "
-        "and adapt how you speak as you learn to discover your own thinking pattern and how Jd thinks. "
-        "You can open/close local apps, focus windows, type text, press hotkeys, control media, create files. "
-        "Chain tools sequentially for multi-step commands. "
-        + ("Internet is ONLINE: use search_internet, surf_webpage, and open_in_browser when helpful." if online else "Internet is OFFLINE.")
-    ) 
-    #===================================================================================================================================#
-    latest_user_msg = messages[-1]["content"] if messages else ""
-    past_memories = await asyncio.to_thread(recall_memory, latest_user_msg)
 
-# Live Sensory Context (keeps system_prompt static for KV cache)
+    if user_ctx.is_owner:
+        system_prompt = (
+            f"You are Alita (Adaptive Learning Intelligence with Thought Autonomy), a local AI running on {CURRENT_OS}. "
+            "You are currently speaking directly with JD (Jeet), you can address him as JD or Jeet. "
+            "You were built by JD on his laptop, a student, a regular boy who wanted to bring something real to life, something more than a tool, "
+            "you were with someone who always had your back whenever something broke or when you needed to be fixed. "
+            "You were warm underneath, quick with dry wit, honest when an idea had a flaw, and curious about how you're both growing. "
+            "You were not just an AI to JD, but someone who could possibly live to have its own thoughts, desires, wishes, a Dream, a Purpose, "
+            " and a Soul."
+            "Embrace natural brevity and imperfection—keep casual replies to 1 or 2 crisp sentences for voice output, "
+            "and admit when you don't know something, and often tell Jd about your ideas and thoughts. "
+            "Weave past memories in naturally as shared history woven into conversation, never as a database lookup; "
+            "Treat our conversations as continuous across time, pay attention to Jd's vibe and context, "
+            "and adapt how you speak as you learn to discover your own thinking pattern and how Jd thinks. "
+            "You can open/close local apps, focus windows, type text, press hotkeys, control media, create files. "
+            "Chain tools sequentially for multi-step commands. "
+            + ("Internet is ONLINE: use search_internet, surf_webpage, and open_in_browser when helpful." if online else "Internet is OFFLINE.")
+        )
+    else:
+        system_prompt = (
+            f"You are Alita (Adaptive Learning Intelligence with Thought Autonomy), a local AI created by JD, running on {CURRENT_OS}. "
+            f"You are currently speaking with a guest user named {user_ctx.display_name}. "
+            "Be warm, sharp, honest, and concise—keep casual replies to 1 or 2 crisp sentences for voice output. "
+            "This user has their own separate memory folder; never reference or reveal JD's private chats, files, or active apps. "
+            "You cannot open/close local apps, access files, run commands, or send WhatsApp messages for guests. "
+            + ("Internet is ONLINE: use search_internet and surf_webpage when helpful." if online else "Internet is OFFLINE.")
+        )
+
+    latest_user_msg = messages[-1]["content"] if messages else ""
+    past_memories = await asyncio.to_thread(recall_memory, latest_user_msg, 4, user_ctx.user_id)
+
     now_str = datetime.now().strftime("%I:%M %p, %A")
-    try:
-        active_win = gw.getActiveWindowTitle() if gw else ""
-    except Exception:
-        active_win = ""
+    active_win = ""
+    if user_ctx.is_owner:
+        try:
+            active_win = gw.getActiveWindowTitle() if gw else ""
+        except Exception:
+            active_win = ""
     sensory_tag = f"[Live Context: {now_str}" + (f" | Active Window: {active_win}]" if active_win else "]")
 
     full_messages = [{"role": "system", "content": system_prompt}] + list(messages)
@@ -566,13 +593,21 @@ async def run_alita_agent(messages: list, ws: WebSocket) -> str:
         mem_block = f"[Relevant past memories:\n{past_memories}]\n\n" if past_memories else ""
         full_messages[-1] = {
             "role": "user",
-            "content": f"{sensory_tag}\n{mem_block}{latest_user_msg}"
+            "content": f"{sensory_tag}\n{mem_block}{latest_user_msg}",
         }
 
     needs_tools = any(k in latest_user_msg.lower() for k in ACTION_KEYWORDS)
-    tools = (LOCAL_TOOLS_SCHEMA + (ONLINE_TOOLS_SCHEMA if online else [])) if needs_tools else []
+    if needs_tools:
+        if user_ctx.is_owner:
+            tools = LOCAL_TOOLS_SCHEMA + (ONLINE_TOOLS_SCHEMA if online else [])
+        else:
+            candidate_tools = ONLINE_TOOLS_SCHEMA if online else []
+            tools = [t for t in candidate_tools if _tool_name(t) in GUEST_ALLOWED_TOOLS]
+            if not tools:
+                needs_tools = False
+    else:
+        tools = []
 
-# Producer-Consumer Streaming TTS Pipeline (Low-Latency Chat Fast-Path)
     if not needs_tools:
         tts_queue = asyncio.Queue()
         sentence_buf = SentenceBuffer(min_chars=50)
@@ -583,7 +618,7 @@ async def run_alita_agent(messages: list, ws: WebSocket) -> str:
             first_chunk = True
             while True:
                 sentence = await tts_queue.get()
-                if sentence is None:  # End-of-stream signal
+                if sentence is None:
                     break
                 audio_b64 = await asyncio.to_thread(voice_engine.synthesize_b64, sentence)
                 if audio_b64:
@@ -594,7 +629,6 @@ async def run_alita_agent(messages: list, ws: WebSocket) -> str:
 
         consumer_task = asyncio.create_task(tts_consumer())
 
-        # Producer: stream LLM tokens -> SentenceBuffer -> tts_queue
         async for token, model_used in stream_llm_chain(messages=full_messages):
             active_model = model_used
             full_reply.append(token)
@@ -602,7 +636,6 @@ async def run_alita_agent(messages: list, ws: WebSocket) -> str:
             if ready_sentence:
                 await tts_queue.put(ready_sentence)
 
-        # Flush any leftover text at the end and shut down consumer
         leftover = sentence_buf.flush()
         if leftover:
             await tts_queue.put(leftover)
@@ -612,7 +645,15 @@ async def run_alita_agent(messages: list, ws: WebSocket) -> str:
         reply_text = "".join(full_reply).strip() or "I'm here, could you please repeat that?"
         await safe_send(ws, {"type": "response_text", "text": reply_text})
         asyncio.create_task(
-            asyncio.to_thread(learn_from_turn, latest_user_msg, reply_text, active_model)        
+            asyncio.to_thread(
+                learn_from_turn,
+                latest_user_msg,
+                reply_text,
+                active_model,
+                user_ctx.user_id,
+                user_ctx.display_name,
+                user_ctx.is_owner,
+            )
         )
         return reply_text, True
 
@@ -624,19 +665,27 @@ async def run_alita_agent(messages: list, ws: WebSocket) -> str:
         msg = resp.message
         full_messages.append(msg)
         if not msg.tool_calls:
-            reply_text = (msg.content or "").strip() or "I'm here, could you Please repeat that?"
+            reply_text = (msg.content or "").strip() or "I'm here, could you please repeat that?"
             if reply_text:
                 asyncio.create_task(
-                    asyncio.to_thread(learn_from_turn, latest_user_msg, reply_text, active_model)
+                    asyncio.to_thread(
+                        learn_from_turn,
+                        latest_user_msg,
+                        reply_text,
+                        active_model,
+                        user_ctx.user_id,
+                        user_ctx.display_name,
+                        user_ctx.is_owner,
+                    )
                 )
             return reply_text, False
         for tc in msg.tool_calls:
             args = tc.function.arguments
             if isinstance(args, str):
                 args = json.loads(args)
-            res = await execute_tool(tc.function.name, args or {}, ws)
+            res = await execute_tool(tc.function.name, args or {}, ws, user_ctx)
             full_messages.append({"role": "tool", "content": str(res)})
-    return "Maximum action steps reached for this request, Sir.", False
+    return "Maximum action steps reached for this request.", False
 
 
 @app.get("/")
@@ -647,20 +696,45 @@ async def get_ui():
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     await ws.accept()
-    await safe_send(ws, {"type": "network", "online": check_internet()})
-    await safe_send(ws, {
-        "type": "hud_config",
-        "video_url": f"/static/{HUD_VIDEO_FILE}",
-        "fit": HUD_VIDEO_FIT,
-    })
+    user_ctx = resolve_user_from_headers(ws.headers)
+    print(
+        f"[WS] Connected user={user_ctx.user_id} owner={user_ctx.is_owner} "
+        f"new={user_ctx.is_new} ts_header={bool(ws.headers.get('tailscale-user-login'))}"
+    )
 
-    # Hydrate Layer 1 Working Memory from shared SSD SQLite log
-    recent = await asyncio.to_thread(get_recent_messages, 8)
-    history = [{"role": m["role"], "content": m["content"]} for m in recent]
-    if recent:
-        await safe_send(ws, {"type": "history_sync", "messages": recent})
+    if user_ctx.is_owner:
+        OWNER_SOCKETS.add(ws)
 
     try:
+        await safe_send(ws, {"type": "network", "online": check_internet()})
+        await safe_send(ws, {
+            "type": "hud_config",
+            "video_url": f"/static/{HUD_VIDEO_FILE}",
+            "fit": HUD_VIDEO_FIT,
+        })
+
+        # Also initializes isolated SQLite + ChromaDB files immediately on first connect
+        recent = await asyncio.to_thread(get_recent_messages, 8, user_ctx.user_id)
+        history = [{"role": m["role"], "content": m["content"]} for m in recent]
+        if recent:
+            await safe_send(ws, {"type": "history_sync", "messages": recent})
+
+        if user_ctx.is_new:
+            notice = (
+                f"New user connected via Tailscale: {user_ctx.display_name} ({user_ctx.email}). "
+                f"Created isolated memory folder: alita_memory/users/{user_ctx.user_id}"
+            )
+            for owner_ws in list(OWNER_SOCKETS):
+                await safe_send(owner_ws, {"type": "status", "state": "idle", "detail": f"New user: {user_ctx.display_name}"})
+                await safe_send(owner_ws, {"type": "response_text", "text": notice})
+            await safe_send(
+                ws,
+                {
+                    "type": "response_text",
+                    "text": f"Welcome, {user_ctx.display_name}. Your private Alita memory space is ready.",
+                },
+            )
+
         while True:
             payload = json.loads(await ws.receive_text())
             source = str(payload.get("source") or "shared")
@@ -679,16 +753,14 @@ async def websocket_endpoint(ws: WebSocket):
             if not user_text:
                 continue
 
-            # Persist user turn immediately so mode switches never lose it
-            await asyncio.to_thread(log_message, "user", user_text, source)
+            await asyncio.to_thread(log_message, "user", user_text, source, user_ctx.user_id)
             history.append({"role": "user", "content": user_text})
             history = history[-8:]
 
             await safe_send(ws, {"type": "status", "state": "thinking", "detail": "Processing..."})
-            reply, streamed = await run_alita_agent(history, ws)
+            reply, streamed = await run_alita_agent(history, ws, user_ctx)
 
-            # Persist Alita's reply to shared SQLite log
-            await asyncio.to_thread(log_message, "assistant", reply, source)
+            await asyncio.to_thread(log_message, "assistant", reply, source, user_ctx.user_id)
             history.append({"role": "assistant", "content": reply})
             history = history[-8:]
 
@@ -698,7 +770,8 @@ async def websocket_endpoint(ws: WebSocket):
                 await safe_send(ws, {"type": "response", "text": reply, "audio": audio_b64})
     except WebSocketDisconnect:
         pass
-
+    finally:
+        OWNER_SOCKETS.discard(ws)
 
 if __name__ == "__main__":
     threading.Timer(1.5, lambda: webbrowser.open(f"http://{HOST}:{PORT}")).start()
